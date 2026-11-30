@@ -21,6 +21,7 @@ import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.client.ExternalValidationClient;
 import com.silicaproxy.dao.client.UpstreamExistenceChecker;
 import com.silicaproxy.dao.policy.ExternalValidationCacheDao;
+import com.silicaproxy.dao.policy.ExternalValidationEventDao;
 import com.silicaproxy.dao.policy.ExternalValidationVerdictsDao;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
@@ -59,6 +60,9 @@ import java.util.stream.Collectors;
 public class ExternalValidationService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExternalValidationService.class);
+    // Mode values stored with the validation history, as in external_validation_cache.mode.
+    private static final String MODE_SYNC = "SYNC";
+    private static final String MODE_ASYNC = "ASYNC";
     private static final String TIMEOUT = "TIMEOUT";
 
     private final SilicaProxyProperties properties;
@@ -69,6 +73,7 @@ public class ExternalValidationService {
     private final ExternalValidationMetrics metrics;
     private final UpstreamExistenceChecker headChecker;
     private final AsyncVerdictWaiter verdictWaiter;
+    private final ExternalValidationHistory history;
 
     public ExternalValidationService(
             SilicaProxyProperties properties,
@@ -78,8 +83,10 @@ public class ExternalValidationService {
             @Qualifier("externalValidationExecutor") Executor asyncExecutor,
             ExternalValidationMetrics metrics,
             UpstreamExistenceChecker headChecker,
-            AsyncVerdictWaiter verdictWaiter) {
+            AsyncVerdictWaiter verdictWaiter,
+            ExternalValidationHistory history) {
         this.properties = properties;
+        this.history = history;
         this.verdictWaiter = verdictWaiter;
         this.cacheDao = cacheDao;
         this.verdictsDao = verdictsDao;
@@ -292,19 +299,49 @@ public class ExternalValidationService {
     // existing integrations without a configured key keep working unchanged.
     public CallbackResult processCallback(
             UUID callbackToken, String verdict, @Nullable String reason, @Nullable String providedApiKey) {
+        return processCallback(callbackToken, verdict, reason, providedApiKey, null);
+    }
+
+    // callerIp : address the callback came from, kept in the validation history.
+    public CallbackResult processCallback(UUID callbackToken, String verdict, @Nullable String reason,
+            @Nullable String providedApiKey, @Nullable String callerIp) {
         Optional<ExternalValidationCacheEntry> entry = cacheDao.findByCallbackToken(callbackToken);
         // A token that doesn't exist at all has no knowable serviceName.
         String serviceName = entry.map(ExternalValidationCacheEntry::serviceName).orElse(Metrics.SERVICE_UNKNOWN);
         CallbackResult result = entry
-                .map(e -> applyCallback(e, callbackToken, verdict, reason, providedApiKey))
+                .map(e -> applyCallback(e, callbackToken, verdict, reason, providedApiKey, callerIp))
                 .orElse(CallbackResult.NOT_FOUND);
+        // An unknown token is not written to the history : the callback endpoint is public, so anyone
+        // could otherwise fill the table. It stays visible as callback{result="NOT_FOUND"}.
+        if (entry.isEmpty() && LOG.isDebugEnabled()) {
+            LOG.debug("External validation callback with an unknown token from {}", callerIp);
+        }
         metrics.recordCallbackMetric(serviceName, result.name());
         return result;
     }
 
+    private void recordRejectedCallback(ExternalValidationCacheEntry e, String verdict, String why, @Nullable String callerIp) {
+        history.record(e.serviceName(), e.packageName(), e.ecosystem(), e.packageVersion(), MODE_ASYNC,
+                ExternalValidationEventDao.CALLBACK_REJECTED, upperOrNull(verdict), why,
+                ExternalValidationEventDao.Details.fromCaller(callerIp));
+    }
+
+    private static @Nullable String upperOrNull(@Nullable String value) {
+        return value == null ? null : value.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    // Reason of a failed call : the HTTP status the service answered, or why no response came.
+    private static String callFailure(ExternalValidationEventDao.Details details) {
+        if (details.httpStatus() != null) {
+            return "HTTP " + details.httpStatus() + " from the service";
+        }
+        return details.responseExcerpt() == null ? "No response from the service" : "No response : " + details.responseExcerpt();
+    }
+
     private CallbackResult applyCallback(ExternalValidationCacheEntry e, UUID callbackToken, String verdict,
-            @Nullable String reason, @Nullable String providedApiKey) {
+            @Nullable String reason, @Nullable String providedApiKey, @Nullable String callerIp) {
         if (!"PENDING".equals(e.status())) {
+            recordRejectedCallback(e, verdict, "Validation no longer pending (" + e.status() + ")", callerIp);
             return CallbackResult.NOT_FOUND;
         }
 
@@ -315,14 +352,25 @@ public class ExternalValidationService {
                 && !constantTimeEquals(expectedApiKey, providedApiKey)) {
             LOG.warn("External validation callback for service {} rejected: missing or invalid API key",
                     e.serviceName());
+            recordRejectedCallback(e, verdict, "Missing or invalid API key", callerIp);
             return CallbackResult.UNAUTHORIZED;
         }
 
         LOG.info("External validation callback received from {} for {}/{}@{}: verdict={}, reason={}",
                 e.serviceName(), e.ecosystem(), e.packageName(), e.packageVersion(), verdict, reason);
 
-        return resolvePending(callbackToken, e.serviceName(), props, e.packageName(), e.ecosystem(),
-                e.packageVersion(), verdict, reason) ? CallbackResult.PROCESSED : CallbackResult.NOT_FOUND;
+        boolean resolved = resolvePending(callbackToken, e.serviceName(), props, e.packageName(), e.ecosystem(),
+                e.packageVersion(), verdict, reason);
+        if (resolved) {
+            history.record(e.serviceName(), e.packageName(), e.ecosystem(), e.packageVersion(), MODE_ASYNC,
+                    ExternalValidationEventDao.CALLBACK, upperOrNull(verdict), reason,
+                    ExternalValidationEventDao.Details.fromCaller(callerIp));
+        } else {
+            boolean known = Metrics.ALLOWED.equalsIgnoreCase(verdict) || Metrics.BLOCKED.equalsIgnoreCase(verdict);
+            recordRejectedCallback(e, verdict, known ? "Already resolved by another delivery" : "Unsupported verdict '" + verdict + "'",
+                    callerIp);
+        }
+        return resolved ? CallbackResult.PROCESSED : CallbackResult.NOT_FOUND;
     }
 
     // Resolves the PENDING async entry of token with an ALLOWED/BLOCKED verdict -- from its callback,
@@ -431,20 +479,23 @@ public class ExternalValidationService {
         Instant pendingExpiry = Instant.now().plus(Math.max(props.timeoutSeconds() * 2L, 30), ChronoUnit.SECONDS);
         cacheDao.upsertPendingSync(serviceName, packageName, ecosystem, version, pendingExpiry);
 
-        ExternalValidationClient.ExternalValidationResult result = client.callSync(
+        ExternalValidationClient.SyncCallResult call = client.callSync(
                 props.url(), props.apiKey(), props.timeoutSeconds(), packageName, version, ecosystem, fullUrl);
 
-        return resolveSyncResult(serviceName, props, packageName, version, ecosystem, result);
+        return resolveSyncResult(serviceName, props, packageName, version, ecosystem, call.result(),
+                ExternalValidationEventDao.Details.of(call.diagnostics()));
     }
 
     private ServiceResult resolveSyncResult(
             String serviceName, ExternalValidationServiceProperties props,
             String packageName, String version, String ecosystem,
-            ExternalValidationClient.@Nullable ExternalValidationResult result) {
+            ExternalValidationClient.@Nullable ExternalValidationResult result, ExternalValidationEventDao.Details details) {
         if (result == null) {
             // Error or timeout
             metrics.recordExternalValidationCallMetric(serviceName, Metrics.TYPE_SYNC, Metrics.RESULT_ERROR);
             cacheDao.updateToTimeout(serviceName, packageName, ecosystem, version);
+            history.record(serviceName, packageName, ecosystem, version, MODE_SYNC,
+                    ExternalValidationEventDao.SYNC_RESULT, "ERROR", callFailure(details), details);
             LOG.debug("External validation sync call to {} failed for {}/{} ({})",
                     serviceName, ecosystem, packageName, version);
             return ServiceResult.noVerdict(serviceName, props, ServiceOutcome.UNAVAILABLE);
@@ -455,6 +506,8 @@ public class ExternalValidationService {
             cacheDao.updateToTimeout(serviceName, packageName, ecosystem, version);
             // Recorded either way — blocking=false only changes whether it's enforced
             verdictsDao.save(serviceName, packageName, ecosystem, version, result.reason());
+            history.record(serviceName, packageName, ecosystem, version, MODE_SYNC,
+                    ExternalValidationEventDao.SYNC_RESULT, Metrics.BLOCKED, result.reason(), details);
             return permanentVerdictResult(serviceName, props);
         }
 
@@ -464,6 +517,8 @@ public class ExternalValidationService {
             // is honored instead of being bypassed by a non-conformant response body.
             metrics.recordExternalValidationCallMetric(serviceName, Metrics.TYPE_SYNC, Metrics.RESULT_UNKNOWN_VERDICT);
             cacheDao.updateToTimeout(serviceName, packageName, ecosystem, version);
+            history.record(serviceName, packageName, ecosystem, version, MODE_SYNC,
+                    ExternalValidationEventDao.SYNC_RESULT, "UNKNOWN", "Unexpected verdict '" + result.verdict() + "'", details);
             LOG.warn("External validation service {} returned unexpected verdict '{}' for {}/{} ({}) "
                             + "— applying failOpen={} policy",
                     serviceName, result.verdict(), ecosystem, packageName, version, props.failOpen());
@@ -474,6 +529,8 @@ public class ExternalValidationService {
         metrics.recordExternalValidationCallMetric(serviceName, Metrics.TYPE_SYNC, Metrics.ALLOWED);
         Instant cacheExpiry = Instant.now().plus(props.cacheTtlMinutes(), ChronoUnit.MINUTES);
         cacheDao.updateToAllowed(serviceName, packageName, ecosystem, version, result.reason(), cacheExpiry);
+        history.record(serviceName, packageName, ecosystem, version, MODE_SYNC,
+                ExternalValidationEventDao.SYNC_RESULT, Metrics.ALLOWED, result.reason(), details);
         return ServiceResult.allowedUntil(serviceName, cacheExpiry);
     }
 
@@ -542,16 +599,27 @@ public class ExternalValidationService {
                 trigger.sent() ? Metrics.RESULT_TRIGGERED : Metrics.RESULT_TRIGGER_ERROR);
         if (!trigger.sent()) {
             cacheDao.updateToTimeout(serviceName, packageName, ecosystem, version);
+            ExternalValidationEventDao.Details details = ExternalValidationEventDao.Details.of(trigger.diagnostics());
+            history.record(serviceName, packageName, ecosystem, version, MODE_ASYNC,
+                    ExternalValidationEventDao.TRIGGER_ERROR, null, callFailure(details), details);
             return Optional.empty();
         }
+        history.record(serviceName, packageName, ecosystem, version, MODE_ASYNC,
+                ExternalValidationEventDao.TRIGGERED, null, null, ExternalValidationEventDao.Details.of(trigger.diagnostics()));
         ExternalValidationClient.ExternalValidationResult immediate = trigger.immediateVerdict();
         if (immediate == null || immediate.verdict() == null) {
             return Optional.empty();
         }
         LOG.info("External validation service {} answered {}/{}@{} in its acknowledgment: verdict={}, reason={}",
                 serviceName, ecosystem, packageName, version, immediate.verdict(), immediate.reason());
-        if (!resolvePending(token, serviceName, props, packageName, ecosystem, version,
-                immediate.verdict(), immediate.reason())) {
+        boolean resolvedByAck = resolvePending(token, serviceName, props, packageName, ecosystem, version,
+                immediate.verdict(), immediate.reason());
+        if (resolvedByAck) {
+            history.record(serviceName, packageName, ecosystem, version, MODE_ASYNC,
+                    ExternalValidationEventDao.ACK_VERDICT, immediate.verdict().toUpperCase(java.util.Locale.ROOT),
+                    immediate.reason(), ExternalValidationEventDao.Details.of(trigger.diagnostics()));
+        }
+        if (!resolvedByAck) {
             // The callback for this token won the race and already resolved it : read what it wrote.
             return Optional.of(checkAsyncCacheState(serviceName, props, packageName, version, ecosystem));
         }

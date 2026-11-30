@@ -206,4 +206,28 @@ class ConfigTreePrinterTest {
         assertThat(tree).doesNotContain("apiKey");
         assertThat(tree).doesNotContain("super-secret-value");
     }
+
+    @Test
+    void credentialsEmbeddedInAUrlAreRedacted() {
+        assertThat(ConfigTreePrinter.redactUrlCredentials("https://bot:ghp_secret@github.com/acme/policies.git"))
+                .isEqualTo("https://****@github.com/acme/policies.git");
+        assertThat(ConfigTreePrinter.redactUrlCredentials("http://user@nexus.internal:8081/repository/npm/"))
+                .isEqualTo("http://****@nexus.internal:8081/repository/npm/");
+        assertThat(ConfigTreePrinter.redactUrlCredentials("https://registry.npmjs.org/")).isEqualTo("https://registry.npmjs.org/");
+        assertThat(ConfigTreePrinter.redactUrlCredentials("https://host/path@not-credentials"))
+                .isEqualTo("https://host/path@not-credentials");
+        assertThat(ConfigTreePrinter.redactUrlCredentials("admin@example.com")).isEqualTo("admin@example.com");
+    }
+
+    record Repo(String repositoryUrl, String cloneToken) {
+    }
+
+    @Test
+    void flattenAndPrintNeverShowUrlCredentials() {
+        Repo repo = new Repo("https://bot:ghp_secret@github.com/acme/policies.git", "ghp_secret");
+        assertThat(ConfigTreePrinter.flatten(repo))
+                .containsEntry("repository-url", "https://****@github.com/acme/policies.git")
+                .containsEntry("clone-token", "****");
+        assertThat(ConfigTreePrinter.print("gitops", repo)).doesNotContain("ghp_secret");
+    }
 }

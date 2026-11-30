@@ -317,10 +317,21 @@ silicaproxy:
       key-read: "${SILICAPROXY_API_KEY_READ:}"
       # Bearer key for ACTION-scoped endpoints (triggers a side effect, e.g. forced sync).
       key-action: "${SILICAPROXY_API_KEY_ACTION:}"
+      # Bearer key for AUDIT-scoped endpoints (audit log, validation history, effective configuration :
+      # client IPs, user agents, full URLs). Also grants READ, never ACTION. Unset : those endpoints stay closed.
+      key-audit: "${SILICAPROXY_API_KEY_AUDIT:}"
 
   # External validation services — configurable HTTP calls to custom deep-scanners.
   # Inserted in the decision chain before OSV. Services run SYNC first (all in parallel),
   # then ASYNC (fire-and-forget). An empty map disables the feature entirely.
+  # Read-only admin API (/api/admin/**, READ key) used by the SilicaProxy console. It shares the database
+  # and the connection pool with the decisions : its queries are cancelled past the timeout (503) and the
+  # requests in progress are capped (429 with Retry-After beyond acquire-timeout-millis).
+  admin-api:
+    query-timeout-seconds: ${SILICAPROXY_ADMIN_API_QUERY_TIMEOUT_SECONDS:30}
+    max-concurrent-requests: ${SILICAPROXY_ADMIN_API_MAX_CONCURRENT_REQUESTS:4}
+    acquire-timeout-millis: 2000
+
   external-validation:
     # Base URL of this proxy (used to build callback URLs for async services)
     callback-base-url: "${SILICAPROXY_CALLBACK_BASE_URL:}"

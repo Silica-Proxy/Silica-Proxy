@@ -22,6 +22,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
+import com.silicaproxy.properties.AdminApiProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
 
@@ -31,7 +32,7 @@ import com.silicaproxy.properties.UpstreamThrottleProperties;
  * (internal port) and, via {@code LoomProxyServer}, the TCP server of the external public port.
  */
 @SpringBootApplication
-@EnableConfigurationProperties({SilicaProxyProperties.class, NpmPackumentIndexProperties.class,
+@EnableConfigurationProperties({SilicaProxyProperties.class, AdminApiProperties.class, NpmPackumentIndexProperties.class,
         ResponseIdentificationProperties.class, UpstreamThrottleProperties.class})
 public class ProxyApplication {
 

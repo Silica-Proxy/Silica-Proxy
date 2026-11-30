@@ -56,6 +56,27 @@ public class AsyncConfig {
         return executor;
     }
 
+    // External validation history (external_validation_events). Its own small executor, never the
+    // audit one : a flood of history writes must never push audit log entries out of the queue.
+    // Same drop-oldest policy, counted on its own metric.
+    @Bean(name = "validationHistoryExecutor")
+    public Executor validationHistoryExecutor(MeterRegistry meterRegistry) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(1000);
+        executor.setThreadNamePrefix("SilicaProxy-ValHistory-");
+        executor.setThreadFactory(Thread.ofVirtual().name("SilicaProxy-ValHistory-", 0).factory());
+        executor.setRejectedExecutionHandler(new CountingDiscardOldestPolicy(
+                Counter.builder(Metrics.VALIDATION_HISTORY_WRITES_METRIC)
+                        .description("External validation history writes, by outcome (DROPPED when the queue is full)")
+                        .tag(Metrics.TAG_OUTCOME, Metrics.OUTCOME_DROPPED)
+                        .register(meterRegistry),
+                "external validation history event"));
+        executor.initialize();
+        return executor;
+    }
+
     // One virtual thread per task, no pool: tasks are I/O bound and SYNC callers join() on them,
     // so a bounded pool only adds queueing latency to client requests during bursts (with
     // core < max, extra threads only start once the queue is already full). Each task stays
@@ -77,13 +98,19 @@ public class AsyncConfig {
         static final long LOG_EVERY = 1000;
 
         private final Counter droppedCounter;
+        private final String what;
         private final AtomicLong dropped = new AtomicLong();
 
         CountingDiscardOldestPolicy(MeterRegistry meterRegistry) {
-            this.droppedCounter = Counter.builder(Metrics.AUDIT_LOG_WRITES_METRIC)
+            this(Counter.builder(Metrics.AUDIT_LOG_WRITES_METRIC)
                     .description("Total number of audit log write attempts, by outcome (SUCCESS/FAILURE/DROPPED)")
                     .tag(Metrics.TAG_OUTCOME, Metrics.OUTCOME_DROPPED)
-                    .register(meterRegistry);
+                    .register(meterRegistry), "audit log entry");
+        }
+
+        CountingDiscardOldestPolicy(Counter droppedCounter, String what) {
+            this.droppedCounter = droppedCounter;
+            this.what = what;
         }
 
         @Override
@@ -102,8 +129,8 @@ public class AsyncConfig {
             long total = dropped.incrementAndGet();
             // Rate-limited: a saturated queue rejects thousands of tasks per second.
             if (total == 1 || total % LOG_EVERY == 0) {
-                LOG.warn("Audit executor queue full ({} queued): audit log entry dropped ({} dropped so far)",
-                        executor.getQueue().size(), total);
+                LOG.warn("Executor queue full ({} queued): {} dropped ({} dropped so far)",
+                        executor.getQueue().size(), what, total);
             }
         }
     }

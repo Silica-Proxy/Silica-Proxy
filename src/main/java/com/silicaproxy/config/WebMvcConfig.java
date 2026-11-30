@@ -27,13 +27,17 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebMvcConfig implements WebMvcConfigurer {
 
     private final ApiKeyInterceptor apiKeyInterceptor;
+    private final AdminApiConcurrencyInterceptor adminApiConcurrencyInterceptor;
 
-    public WebMvcConfig(ApiKeyInterceptor apiKeyInterceptor) {
+    public WebMvcConfig(ApiKeyInterceptor apiKeyInterceptor, AdminApiConcurrencyInterceptor adminApiConcurrencyInterceptor) {
         this.apiKeyInterceptor = apiKeyInterceptor;
+        this.adminApiConcurrencyInterceptor = adminApiConcurrencyInterceptor;
     }
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // Order matters : the key is checked first, so an unauthenticated request never takes an admin slot.
         registry.addInterceptor(apiKeyInterceptor);
+        registry.addInterceptor(adminApiConcurrencyInterceptor).addPathPatterns("/api/admin/**");
     }
 }

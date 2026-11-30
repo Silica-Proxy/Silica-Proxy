@@ -24,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApiKeyScopeTest {
 
     @Test
-    void shouldExposeExactlyReadAndActionScopes() {
-        assertThat(ApiKeyScope.values()).containsExactly(ApiKeyScope.READ, ApiKeyScope.ACTION);
+    void shouldExposeExactlyReadActionAndAuditScopes() {
+        assertThat(ApiKeyScope.values()).containsExactly(ApiKeyScope.READ, ApiKeyScope.ACTION, ApiKeyScope.AUDIT);
     }
 }

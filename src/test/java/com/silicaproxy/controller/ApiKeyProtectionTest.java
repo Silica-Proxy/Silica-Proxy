@@ -24,6 +24,9 @@ import com.silicaproxy.service.vulnerability.VulnerabilitySyncScheduler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import java.util.List;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
@@ -46,6 +49,7 @@ class ApiKeyProtectionTest extends BaseIntegrationTest {
 
     private static final String READ_KEY = "test-read-key";
     private static final String ACTION_KEY = "test-action-key";
+    private static final String AUDIT_KEY = "test-audit-key";
 
     @LocalServerPort
     private int port;
@@ -137,6 +141,78 @@ class ApiKeyProtectionTest extends BaseIntegrationTest {
 
         assertThat(post("/api/policies/simulate", null, body).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(post("/api/policies/simulate", READ_KEY, body).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin API : READ scope (no client data)
+    // -------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "/api/admin/policies", "/api/admin/caches", "/api/admin/caches/api-cache/breakdown",
+        "/api/admin/caches/api-cache/entries?package=lodash", "/api/admin/sync/jobs", "/api/admin/sync/runs",
+        "/api/admin/sync/locks", "/api/admin/packages/metadata?ecosystem=npm&packageName=lodash",
+        "/api/admin/audit/versions?ecosystem=npm&packageName=lodash", "/api/admin/vulnerabilities/inventory",
+        "/api/admin/vulnerabilities/search?q=lodash", "/api/admin/vulnerabilities/malware",
+        "/api/admin/vulnerabilities/anomalies", "/api/admin/vulnerabilities/failed-advisories",
+        "/api/admin/vulnerabilities/severity-mappings", "/api/admin/vulnerabilities/advisories/GHSA-x",
+        "/api/admin/external-validation/status-counts", "/api/admin/external-validation/blocked-counts",
+        "/api/admin/external-validation/pending", "/api/admin/external-validation/entries?ecosystem=npm&packageName=lodash",
+        "/api/admin/external-validation/verdicts"})
+    void adminReadEndpointsAcceptTheReadAndAuditKeys(String path) {
+        assertThat(get(path, null).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get(path, "wrong-key").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get(path, READ_KEY).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(get(path, ACTION_KEY).getStatusCode()).isEqualTo(HttpStatus.OK);
+        // AUDIT is a superset of READ.
+        assertThat(get(path, AUDIT_KEY).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin API : AUDIT scope (client IPs, user agents, URLs, callback origins, effective config)
+    // -------------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "/api/admin/audit/decisions", "/api/admin/audit/summary", "/api/admin/audit/distinct?ecosystem=npm&pattern=lodash",
+        "/api/admin/external-validation/events?ecosystem=npm&packageName=lodash&version=1.0.0",
+        "/api/admin/external-validation/rejected-callbacks", "/api/admin/config"})
+    void auditEndpointsAcceptTheAuditKeyOnly(String path) {
+        assertThat(get(path, null).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        // Neither the monitoring key nor the automation key reads who did what.
+        assertThat(get(path, READ_KEY).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get(path, ACTION_KEY).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get(path, AUDIT_KEY).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void auditDecisionDetailRequiresTheAuditKey() {
+        String path = "/api/admin/audit/decisions/1?timestamp=2026-11-30T10:00:00Z";
+        assertThat(get(path, READ_KEY).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(get(path, AUDIT_KEY).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void theAuditKeyNeverTriggersAnAction() {
+        assertThat(post("/api/vulnerabilities/sync/force", AUDIT_KEY, "").getStatusCode())
+                .isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(post("/api/gitops/sync/force", AUDIT_KEY, "").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    // Every admin endpoint carries @RequiresApiKey : a new one cannot ship open by mistake.
+    @Test
+    void everyAdminEndpointRequiresAKey() {
+        for (Class<?> controller : List.of(com.silicaproxy.controller.admin.AdminAuditController.class,
+                com.silicaproxy.controller.admin.AdminCatalogController.class,
+                com.silicaproxy.controller.admin.AdminSecurityDataController.class,
+                com.silicaproxy.controller.admin.AdminConfigController.class)) {
+            for (java.lang.reflect.Method method : controller.getDeclaredMethods()) {
+                if (method.isAnnotationPresent(org.springframework.web.bind.annotation.GetMapping.class)) {
+                    assertThat(method.isAnnotationPresent(com.silicaproxy.config.RequiresApiKey.class))
+                            .as(controller.getSimpleName() + "." + method.getName()).isTrue();
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

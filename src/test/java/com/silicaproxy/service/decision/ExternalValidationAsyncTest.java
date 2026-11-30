@@ -132,6 +132,7 @@ class ExternalValidationAsyncTest extends BaseIntegrationTest {
                 """).update();
         jdbcClient.sql("TRUNCATE external_validation_cache RESTART IDENTITY CASCADE").update();
         jdbcClient.sql("TRUNCATE external_validation_verdicts RESTART IDENTITY CASCADE").update();
+        jdbcClient.sql("TRUNCATE external_validation_events RESTART IDENTITY CASCADE").update();
         wireMock.resetAll();
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
@@ -240,6 +241,51 @@ class ExternalValidationAsyncTest extends BaseIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         // External service called only once; second request used cached ALLOWED
         wireMock.verify(exactly(1), postRequestedFor(urlEqualTo("/external-validate")));
+        // The history keeps the trigger and the moment the verdict came back
+        awaitEvents("package_name = 'lodash'", 2);
+        assertThat(validationEvents("lodash")).containsExactly("TRIGGERED:", "CALLBACK:ALLOWED");
+        assertThat(jdbcClient.sql("SELECT http_status FROM external_validation_events WHERE event = 'TRIGGERED'")
+                .query(Integer.class).single()).isBetween(200, 299);
+        assertThat(jdbcClient.sql("SELECT caller_ip FROM external_validation_events WHERE event = 'CALLBACK'")
+                .query(String.class).single()).isNotBlank();
+
+        // A second delivery for a token that was really issued is kept as rejected
+        localRestClient.post()
+                .uri("/external-validation/callback/" + token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"verdict\":\"ALLOWED\"}")
+                .retrieve().onStatus(status -> true, (req, res) -> { }).toBodilessEntity();
+        localRestClient.post()
+                .uri("/external-validation/callback/" + UUID.randomUUID())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"verdict\":\"BLOCKED\"}")
+                .retrieve().onStatus(status -> true, (req, res) -> { }).toBodilessEntity();
+        awaitEvents("event = 'CALLBACK_REJECTED'", 1);
+        assertThat(jdbcClient.sql("SELECT COALESCE(package_name, '-') || ' ' || verdict || ' ' || reason FROM external_validation_events"
+                        + " WHERE event = 'CALLBACK_REJECTED' ORDER BY id").query(String.class).list())
+                .containsExactly("lodash ALLOWED Validation no longer pending (ALLOWED)");
+    }
+
+    // The callback endpoint is public : what anyone can send without knowing an issued token
+    // (unknown token, invalid verdict) must never be written to the database.
+    @Test
+    void async_callbacksWithoutAnIssuedToken_areNeverPersisted() throws InterruptedException {
+        for (int i = 0; i < 200; i++) {
+            localRestClient.post()
+                    .uri("/external-validation/callback/" + UUID.randomUUID())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(i % 2 == 0 ? "{\"verdict\":\"BLOCKED\"}" : "{\"verdict\":\"" + "x".repeat(5000) + "\"}")
+                    .retrieve().onStatus(status -> true, (req, res) -> { }).toBodilessEntity();
+        }
+        Thread.sleep(300);
+        assertThat(jdbcClient.sql("SELECT COUNT(*) FROM external_validation_events").query(Integer.class).single()).isZero();
+    }
+
+    private List<String> validationEvents(String packageName) {
+        return jdbcClient.sql("SELECT event || ':' || COALESCE(verdict, '') FROM external_validation_events"
+                        + " WHERE package_name = :pkg ORDER BY occurred_at, id")
+                .param("pkg", packageName)
+                .query(String.class).list();
     }
 
     @Test
@@ -329,6 +375,11 @@ class ExternalValidationAsyncTest extends BaseIntegrationTest {
         Optional<ExternalValidationCacheEntry> entry = cacheDao.findByServiceAndPackage(SERVICE_NAME, "lodash", "npm", "4.17.21");
         assertThat(entry).isPresent();
         assertThat(entry.get().status()).isEqualTo("TIMEOUT");
+        awaitEvents("package_name = 'lodash'", 1);
+        assertThat(validationEvents("lodash")).containsExactly("TRIGGER_ERROR:");
+        // The status answered by the service is kept : the reason of the failure is visible
+        assertThat(jdbcClient.sql("SELECT reason || ' / ' || http_status FROM external_validation_events")
+                .query(String.class).single()).isEqualTo("HTTP 500 from the service / 500");
     }
 
     // Test 45 — async_pendingTimeout_failOpen_retriggersAsync
@@ -439,5 +490,16 @@ class ExternalValidationAsyncTest extends BaseIntegrationTest {
         Optional<ExternalValidationVerdictEntry> verdict = verdictsDao.findByServiceAndPackage(SERVICE_NAME, "lodash", "npm", "4.17.21");
         assertThat(verdict).isPresent();
         assertThat(verdict.get().reason()).isEqualTo("Permanent block");
+    }
+
+    // The validation history is written asynchronously, like the audit log.
+    private void awaitEvents(String where, int count) throws InterruptedException {
+        for (int i = 0; i < 50; i++) {
+            if (jdbcClient.sql("SELECT COUNT(*) FROM external_validation_events WHERE " + where)
+                    .query(Integer.class).single() >= count) {
+                return;
+            }
+            Thread.sleep(100);
+        }
     }
 }

@@ -27,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
@@ -43,6 +44,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 @NullMarked
 public class ExternalValidationClient {
+
+    // Longest response body kept in the validation history.
+    static final int MAX_EXCERPT = 1024;
 
     private static final Logger LOG = LoggerFactory.getLogger(ExternalValidationClient.class);
 
@@ -78,12 +82,11 @@ public class ExternalValidationClient {
     }
 
     // Sync call: POST and wait for {verdict, reason} response body, at most timeoutSeconds.
-    // Returns verdict string ("ALLOWED"/"BLOCKED") or null on error.
-    @Nullable
+    // result is null on error; diagnostics describe the call either way (kept in the validation history).
     @Timed(value = "silicaproxy.dao.extvalidation.client.callsync",
             description = "Duration of a synchronous call to an external validation service",
             percentiles = {0.5, 0.9, 0.95, 0.99})
-    public ExternalValidationResult callSync(
+    public SyncCallResult callSync(
             String url, @Nullable String apiKey, int timeoutSeconds,
             String packageName, String version, String ecosystem, String fullUrl) {
         Map<String, Object> body = new HashMap<>();
@@ -91,40 +94,39 @@ public class ExternalValidationClient {
         body.put("version", version);
         body.put("ecosystem", ecosystem);
         putArtifactUrl(body, fullUrl);
+        String sentUrl = (String) body.get("url");
 
         long start = System.nanoTime();
         try {
             RestClient restClient = syncRestClients.computeIfAbsent(timeoutSeconds, this::buildRestClient);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> response = buildRequest(restClient, url, apiKey, body)
+            ResponseEntity<String> response = buildRequest(restClient, url, apiKey, body)
                     .retrieve()
-                    .body(Map.class);
-
-            long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+                    .toEntity(String.class);
+            long elapsedMs = elapsedMs(start);
+            String responseBody = response.getBody();
             if (LOG.isDebugEnabled()) {
                 LOG.debug("External validation sync call to {} completed in {}ms", url, elapsedMs);
-                LOG.debug("External validation sync call response from {}: {}", url, response);
+                LOG.debug("External validation sync call response from {}: {}", url, responseBody);
             }
-
-            if (response == null) {
-                return null;
-            }
-            Object verdict = response.get("verdict");
-            Object reason = response.get("reason");
-            return new ExternalValidationResult(
-                    verdict != null ? verdict.toString() : null,
-                    reason != null ? reason.toString() : null);
+            int status = response.getStatusCode().value();
+            ExternalValidationResult result = parseVerdict(responseBody);
+            // The body is kept when it did not carry a usable verdict : that is what needs a diagnosis.
+            boolean usable = result != null && ("ALLOWED".equalsIgnoreCase(result.verdict())
+                    || "BLOCKED".equalsIgnoreCase(result.verdict()));
+            return new SyncCallResult(result, new CallDiagnostics(sentUrl, status, elapsedMs,
+                    usable ? null : excerpt(responseBody)));
         } catch (HttpStatusCodeException e) {
             LOG.warn("HTTP failure {} from external validation service at {}: {}",
                     e.getStatusCode().value(), url, e.getMessage());
-            return null;
+            return new SyncCallResult(null, new CallDiagnostics(sentUrl, e.getStatusCode().value(), elapsedMs(start),
+                    excerpt(e.getResponseBodyAsString())));
         } catch (Exception e) {
             LOG.warn("External validation sync call failed for {}/{} ({}): {}",
                     ecosystem, packageName, version, e.getMessage());
             if (LOG.isDebugEnabled()) {
                 LOG.debug("External validation sync call error details", e);
             }
-            return null;
+            return new SyncCallResult(null, new CallDiagnostics(sentUrl, null, elapsedMs(start), describe(e)));
         }
     }
 
@@ -146,25 +148,67 @@ public class ExternalValidationClient {
         body.put("ecosystem", ecosystem);
         body.put("callbackUrl", callbackUrl);
         putArtifactUrl(body, fullUrl);
+        String sentUrl = (String) body.get("url");
 
-        String responseBody;
+        long start = System.nanoTime();
+        ResponseEntity<String> response;
         try {
-            responseBody = buildRequest(asyncRestClient, url, apiKey, body)
+            response = buildRequest(asyncRestClient, url, apiKey, body)
                     .retrieve()
-                    .body(String.class);
+                    .toEntity(String.class);
         } catch (HttpStatusCodeException e) {
             LOG.warn("HTTP failure {} from external validation async service at {}: {}",
                     e.getStatusCode().value(), url, e.getMessage());
-            return AsyncTriggerResult.NOT_SENT;
+            return AsyncTriggerResult.notSent(new CallDiagnostics(sentUrl, e.getStatusCode().value(), elapsedMs(start),
+                    excerpt(e.getResponseBodyAsString())));
         } catch (Exception e) {
             LOG.warn("External validation async call failed for {}/{} ({}): {}",
                     ecosystem, packageName, version, e.getMessage());
             if (LOG.isDebugEnabled()) {
                 LOG.debug("External validation async call error details", e);
             }
-            return AsyncTriggerResult.NOT_SENT;
+            return AsyncTriggerResult.notSent(new CallDiagnostics(sentUrl, null, elapsedMs(start), describe(e)));
         }
-        return new AsyncTriggerResult(true, immediateVerdict(url, responseBody));
+        return new AsyncTriggerResult(true, immediateVerdict(url, response.getBody()),
+                new CallDiagnostics(sentUrl, response.getStatusCode().value(), elapsedMs(start), null));
+    }
+
+    private @Nullable ExternalValidationResult parseVerdict(@Nullable String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode json = objectMapper.readTree(responseBody);
+            JsonNode verdict = json.get("verdict");
+            JsonNode reason = json.get("reason");
+            return new ExternalValidationResult(
+                    verdict == null || verdict.isNull() ? null : verdict.asString(),
+                    reason == null || reason.isNull() ? null : reason.asString());
+        } catch (Exception e) {
+            LOG.debug("External validation sync response is not JSON: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static long elapsedMs(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
+    }
+
+    static @Nullable String excerpt(@Nullable String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        String trimmed = body.strip();
+        return trimmed.length() <= MAX_EXCERPT ? trimmed : trimmed.substring(0, MAX_EXCERPT) + "…";
+    }
+
+    private static String describe(Exception e) {
+        Throwable root = e;
+        while (root.getCause() != null && root.getCause() != root) {
+            root = root.getCause();
+        }
+        String message = root.getMessage();
+        return excerpt(root.getClass().getSimpleName() + (message == null ? "" : ": " + message));
     }
 
     private @Nullable ExternalValidationResult immediateVerdict(String url, @Nullable String responseBody) {
@@ -215,9 +259,23 @@ public class ExternalValidationClient {
             @Nullable String verdict,
             @Nullable String reason) {}
 
+    // What a call looked like, for the validation history : the artifact URL sent, the HTTP status
+    // (null when no response came), the duration, and the start of the response body (or the error)
+    // when the call failed or did not carry a usable verdict.
+    public record CallDiagnostics(@Nullable String requestUrl, @Nullable Integer httpStatus, long durationMs,
+                                  @Nullable String responseExcerpt) {
+    }
+
+    // result : the parsed {verdict, reason}, null when the call failed.
+    public record SyncCallResult(@Nullable ExternalValidationResult result, CallDiagnostics diagnostics) {
+    }
+
     // sent : the service acknowledged the trigger (2xx). immediateVerdict : ALLOWED/BLOCKED verdict
     // already in that acknowledgment, null when it is to come by callback.
-    public record AsyncTriggerResult(boolean sent, @Nullable ExternalValidationResult immediateVerdict) {
-        public static final AsyncTriggerResult NOT_SENT = new AsyncTriggerResult(false, null);
+    public record AsyncTriggerResult(boolean sent, @Nullable ExternalValidationResult immediateVerdict,
+                                     CallDiagnostics diagnostics) {
+        static AsyncTriggerResult notSent(CallDiagnostics diagnostics) {
+            return new AsyncTriggerResult(false, null, diagnostics);
+        }
     }
 }

@@ -19,7 +19,10 @@ package com.silicaproxy.config;
 
 // Sensitivity level of an endpoint protected by @RequiresApiKey, each backed by its own
 // shared API key so a READ key leak cannot be used to trigger ACTION side effects.
+// AUDIT guards who-did-what data (client IPs, user agents, full URLs, callback origins) and the
+// effective configuration : neither the READ key (monitoring) nor the ACTION key (automation) reads it.
 public enum ApiKeyScope {
     READ,
-    ACTION
+    ACTION,
+    AUDIT
 }
