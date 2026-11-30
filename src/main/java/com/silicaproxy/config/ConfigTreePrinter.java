@@ -100,6 +100,36 @@ public final class ConfigTreePrinter {
         return reordered;
     }
 
+    /**
+     * Flattens {@code root} into dotted, kebab-case property names ({@code quarantine.min-age-days}),
+     * in record declaration order, with the same secret masking as {@link #print(String, Object)}.
+     * Map keys are kept as written. Used by the admin API to expose the effective configuration.
+     */
+    public static Map<String, String> flatten(Object root) {
+        Map<String, String> result = new java.util.LinkedHashMap<>();
+        for (Entry entry : entriesOf(root)) {
+            flattenNode(result, "", entry, root instanceof Map<?, ?>);
+        }
+        return result;
+    }
+
+    private static void flattenNode(Map<String, String> result, String prefix, Entry entry, boolean mapKey) {
+        String name = mapKey ? entry.label() : kebab(entry.label());
+        String path = prefix.isEmpty() ? name : prefix + "." + name;
+        Object value = entry.value();
+        if (isBranch(value)) {
+            for (Entry child : entriesOf(value)) {
+                flattenNode(result, path, child, value instanceof Map<?, ?>);
+            }
+        } else {
+            result.put(path, formatLeaf(entry.label(), value));
+        }
+    }
+
+    private static String kebab(String camel) {
+        return camel.replaceAll("(?<=[a-z0-9])(?=[A-Z])", "-").toLowerCase(Locale.ROOT);
+    }
+
     private static void appendChildren(StringBuilder builder, Object value, String prefix, List<String> order,
             Map<String, List<String>> nodeOrders, Map<String, String> labelOverrides) {
         List<Entry> entries = orderEntries(entriesOf(value), order);
@@ -176,7 +206,17 @@ public final class ConfigTreePrinter {
         if (value instanceof String s && s.isBlank()) {
             return "(empty)";
         }
-        return value.toString();
+        return redactUrlCredentials(value.toString());
+    }
+
+    // scheme://user[:password]@host... : credentials embedded in a URL (a Git clone URL with a token,
+    // a registry behind basic auth) leak whatever the property is named. Matched textually rather
+    // than parsed, so a malformed URL is redacted too instead of being printed as is.
+    private static final java.util.regex.Pattern URL_CREDENTIALS =
+            java.util.regex.Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\\s]+@");
+
+    static String redactUrlCredentials(String value) {
+        return URL_CREDENTIALS.matcher(value).replaceFirst("$1****@");
     }
 
     private static boolean isSecret(String label) {

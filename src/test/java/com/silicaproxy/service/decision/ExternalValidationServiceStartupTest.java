@@ -21,6 +21,7 @@ import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.client.ExternalValidationClient;
 import com.silicaproxy.dao.client.UpstreamExistenceChecker;
 import com.silicaproxy.dao.policy.ExternalValidationCacheDao;
+import com.silicaproxy.dao.policy.ExternalValidationEventDao;
 import com.silicaproxy.dao.policy.ExternalValidationVerdictsDao;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import org.junit.jupiter.api.Test;
@@ -77,7 +78,8 @@ class ExternalValidationServiceStartupTest {
                 mock(Executor.class),
                 mock(ExternalValidationMetrics.class),
                 mock(UpstreamExistenceChecker.class),
-                mock(AsyncVerdictWaiter.class));
+                mock(AsyncVerdictWaiter.class),
+                mock(ExternalValidationHistory.class));
     }
 
     @Test

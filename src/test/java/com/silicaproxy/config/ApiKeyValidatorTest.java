@@ -27,6 +27,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApiKeyValidatorTest {
 
     private static SilicaProxyProperties makeProperties(boolean enabled, String keyRead, String keyAction) {
+        return makeProperties(enabled, keyRead, keyAction, null);
+    }
+
+    private static SilicaProxyProperties makeProperties(boolean enabled, String keyRead, String keyAction, String keyAudit) {
         return new SilicaProxyProperties(
             new SilicaProxyProperties.QuarantineProperties(false, 0, true, Map.of()),
             new SilicaProxyProperties.DeprecationProperties(false, Map.of()),
@@ -39,7 +43,7 @@ class ApiKeyValidatorTest {
             new SilicaProxyProperties.ProxyProperties(0, 30, 60),
             new SilicaProxyProperties.SecurityProperties(
                 new SilicaProxyProperties.SsrfProtectionProperties(false),
-                new SilicaProxyProperties.ApiAuthProperties(enabled, keyRead, keyAction)),
+                new SilicaProxyProperties.ApiAuthProperties(enabled, keyRead, keyAction, keyAudit)),
             new SilicaProxyProperties.HttpClientProperties(5, 5, 5, 1),
             new SilicaProxyProperties.SslMitmProperties(null, null, null, 2000),
             new SilicaProxyProperties.ApiCacheProperties(true, 1440, 1440),
@@ -99,5 +103,35 @@ class ApiKeyValidatorTest {
 
         validator.setEnabled(true);
         assertThat(validator.isAuthorized(ApiKeyScope.READ, "wrong-key")).isFalse();
+    }
+
+    @Test
+    void auditScopeAcceptsTheAuditKeyOnlyAndTheAuditKeyAlsoReads() {
+        ApiKeyValidator validator = new ApiKeyValidator(makeProperties(true, "read-key", "action-key", "audit-key"));
+
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, "audit-key")).isTrue();
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, "read-key")).isFalse();
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, "action-key")).isFalse();
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, null)).isFalse();
+        assertThat(validator.isAuthorized(ApiKeyScope.READ, "audit-key")).isTrue();
+        assertThat(validator.isAuthorized(ApiKeyScope.ACTION, "audit-key")).isFalse();
+    }
+
+    @Test
+    void auditEndpointsStayClosedWhenNoAuditKeyIsConfigured() {
+        ApiKeyValidator validator = new ApiKeyValidator(makeProperties(true, "read-key", "action-key", ""));
+
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, "")).isFalse();
+        assertThat(validator.isAuthorized(ApiKeyScope.AUDIT, "action-key")).isFalse();
+    }
+
+    @Test
+    void anAuditKeyEqualToAnotherKeyIsRefusedAtStartup() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> new ApiKeyValidator(makeProperties(true, "same", "action-key", "same")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("key-audit");
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> new ApiKeyValidator(makeProperties(true, "read-key", "same", "same")))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

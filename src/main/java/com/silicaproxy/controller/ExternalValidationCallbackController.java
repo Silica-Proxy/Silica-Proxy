@@ -22,6 +22,7 @@ import com.silicaproxy.service.decision.ExternalValidationService;
 import com.silicaproxy.service.decision.ExternalValidationService.CallbackResult;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -51,15 +52,18 @@ public class ExternalValidationCallbackController {
     public ResponseEntity<Void> callback(
             @PathVariable UUID token,
             @RequestBody ExternalValidationCallbackRequest request,
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) @Nullable String authorization) {
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) @Nullable String authorization,
+            HttpServletRequest servletRequest) {
         String verdict = request.verdict();
+        // Rejected before any database access, and not recorded : the endpoint is public.
         if (!"ALLOWED".equalsIgnoreCase(verdict) && !"BLOCKED".equalsIgnoreCase(verdict)) {
             return ResponseEntity.badRequest().build();
         }
+        String callerIp = servletRequest.getRemoteAddr();
 
         String apiKey = extractBearerToken(authorization);
         CallbackResult result =
-                externalValidationService.processCallback(token, verdict, request.reason(), apiKey);
+                externalValidationService.processCallback(token, verdict, request.reason(), apiKey, callerIp);
         return switch (result) {
             case PROCESSED -> ResponseEntity.ok().build();
             case NOT_FOUND -> ResponseEntity.notFound().build();
