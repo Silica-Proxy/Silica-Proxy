@@ -110,6 +110,15 @@ Builds that fetch many new versions at once therefore fail the first time: plan 
 enforcing, and see [Missing verdict](external-validation.md#missing-verdict-fail-closed--429) for
 why a `429` is used.
 
+To hold the request until the verdict instead of answering the `429` at once, also set:
+
+```bash
+PACKAGEBEHAVIORGUARDIAN_AWAIT_VERDICT_SECONDS=15
+```
+
+Keep it below the repository manager's read timeout; see
+[Holding the request](external-validation.md#holding-the-request-for-the-verdict-await-verdict-seconds).
+
 **Host requirements.** GuardDog scans npm and PyPI packages in a Landlock sandbox: Linux 5.13 or
 later with `landlock` in `/sys/kernel/security/lsm`, and a seccomp profile that allows it (Docker's
 default does). Otherwise every npm/PyPI analysis fails; set
