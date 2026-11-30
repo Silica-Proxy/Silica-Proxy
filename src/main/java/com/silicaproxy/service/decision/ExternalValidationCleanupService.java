@@ -18,6 +18,7 @@
 package com.silicaproxy.service.decision;
 
 import com.silicaproxy.dao.policy.ExternalValidationCacheDao;
+import com.silicaproxy.dao.policy.ExternalValidationEventDao;
 import com.silicaproxy.dao.policy.UpstreamHeadCacheDao;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.slf4j.Logger;
@@ -32,10 +33,13 @@ public class ExternalValidationCleanupService {
 
     private final ExternalValidationCacheDao cacheDao;
     private final UpstreamHeadCacheDao headCacheDao;
+    private final ExternalValidationEventDao eventDao;
 
-    public ExternalValidationCleanupService(ExternalValidationCacheDao cacheDao, UpstreamHeadCacheDao headCacheDao) {
+    public ExternalValidationCleanupService(ExternalValidationCacheDao cacheDao, UpstreamHeadCacheDao headCacheDao,
+                                            ExternalValidationEventDao eventDao) {
         this.cacheDao = cacheDao;
         this.headCacheDao = headCacheDao;
+        this.eventDao = eventDao;
     }
 
     @Scheduled(cron = "0 * * * * *")
@@ -46,9 +50,10 @@ public class ExternalValidationCleanupService {
             int timedOut = cacheDao.expireTimedOutPending();
             int deleted  = cacheDao.deleteExpiredEntries();
             int headDeleted = headCacheDao.deleteExpired();
-            if (timedOut > 0 || deleted > 0 || headDeleted > 0) {
-                LOG.info("ExternalValidation cleanup: {} PENDING→TIMEOUT, {} entries deleted, {} upstream HEAD entries deleted",
-                        timedOut, deleted, headDeleted);
+            int eventsDeleted = eventDao.deleteOlderThanRetention();
+            if (timedOut > 0 || deleted > 0 || headDeleted > 0 || eventsDeleted > 0) {
+                LOG.info("ExternalValidation cleanup: {} PENDING→TIMEOUT, {} entries deleted, {} upstream HEAD entries deleted, "
+                        + "{} old validation events deleted", timedOut, deleted, headDeleted, eventsDeleted);
             }
         } catch (Exception e) {
             LOG.error("ExternalValidation cleanup failed", e);

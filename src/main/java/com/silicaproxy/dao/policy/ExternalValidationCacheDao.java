@@ -302,12 +302,22 @@ public class ExternalValidationCacheDao {
             description = "Duration of external validation pending-to-timeout sweep",
             percentiles = {0.5, 0.9, 0.95, 0.99})
     public int expireTimedOutPending() {
+        // The expiry is recorded in external_validation_events by the same statement : a PENDING
+        // that ends without any callback is part of the validation history.
         return jdbcClient.sql("""
-                UPDATE external_validation_cache
-                SET status     = 'TIMEOUT',
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE status   = 'PENDING'
-                  AND expires_at <= CURRENT_TIMESTAMP
+                WITH expired AS (
+                    UPDATE external_validation_cache
+                    SET status     = 'TIMEOUT',
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE status   = 'PENDING'
+                      AND expires_at <= CURRENT_TIMESTAMP
+                    RETURNING service_name, package_name, ecosystem, package_version, mode
+                )
+                INSERT INTO external_validation_events
+                    (service_name, package_name, ecosystem, package_version, mode, event, reason)
+                SELECT service_name, package_name, ecosystem, package_version, mode, 'TIMEOUT',
+                       'No verdict before the end of the pending delay'
+                FROM expired
                 """)
                 .update();
     }

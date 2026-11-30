@@ -106,8 +106,20 @@ public record SilicaProxyProperties(
     public record ApiAuthProperties(
         boolean enabled,
         @Nullable String keyRead,
-        @Nullable String keyAction
-    ) {}
+        @Nullable String keyAction,
+        // Bearer key for AUDIT-scoped endpoints (audit log, validation history, effective config).
+        // Unset : those endpoints stay closed.
+        @Nullable String keyAudit
+    ) {
+        @ConstructorBinding
+        public ApiAuthProperties {
+            // canonical constructor, the one bound by Spring
+        }
+
+        public ApiAuthProperties(boolean enabled, @Nullable String keyRead, @Nullable String keyAction) {
+            this(enabled, keyRead, keyAction, null);
+        }
+    }
 
     public record RegistriesProperties(
         @NotBlank String npmUrl,

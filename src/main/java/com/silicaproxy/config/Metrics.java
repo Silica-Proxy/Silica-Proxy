@@ -110,6 +110,7 @@ public final class Metrics {
 
     // ---- AuditLogService (outcome reuses OUTCOME_SUCCESS/OUTCOME_FAILURE above, plus DROPPED
     // when the audit executor queue is full and the write is never attempted) ----
+    public static final String VALIDATION_HISTORY_WRITES_METRIC = "silicaproxy.external.validation.history.writes";
     public static final String AUDIT_LOG_WRITES_METRIC = "silicaproxy.service.auditlog.writes";
     public static final String OUTCOME_DROPPED = "DROPPED";
 

@@ -137,6 +137,7 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
                 """).update();
         jdbcClient.sql("TRUNCATE external_validation_cache RESTART IDENTITY CASCADE").update();
         jdbcClient.sql("TRUNCATE external_validation_verdicts RESTART IDENTITY CASCADE").update();
+        jdbcClient.sql("TRUNCATE external_validation_events RESTART IDENTITY CASCADE").update();
         wireMock.resetAll();
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
@@ -151,7 +152,7 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
 
     // Test 15 — sync_allowed_requestForwarded
     @Test
-    void sync_allowed_requestIsForwarded() {
+    void sync_allowed_requestIsForwarded() throws InterruptedException {
         wireMock.stubFor(post(urlEqualTo("/external-validate"))
                 .willReturn(okJson("{\"verdict\":\"ALLOWED\",\"reason\":\"No issues found\"}")));
 
@@ -164,6 +165,16 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         wireMock.verify(exactly(1), postRequestedFor(urlEqualTo("/external-validate")));
         assertThat(validationCallCount(SERVICE_NAME, Metrics.TYPE_SYNC, Metrics.ALLOWED) - before).isEqualTo(1.0);
+        // The history keeps the result and the call's diagnostics : URL sent, status, duration
+        awaitEvents("package_name = 'lodash'", 1);
+        Map<String, Object> event = jdbcClient.sql("SELECT event, verdict, reason, request_url, http_status, duration_ms,"
+                        + " response_excerpt FROM external_validation_events WHERE package_name = 'lodash'")
+                .query().singleRow();
+        assertThat(event).containsEntry("event", "SYNC_RESULT").containsEntry("verdict", "ALLOWED")
+                .containsEntry("reason", "No issues found").containsEntry("http_status", 200)
+                .containsEntry("response_excerpt", null);
+        assertThat((String) event.get("request_url")).contains("lodash-4.17.21.tgz");
+        assertThat((Integer) event.get("duration_ms")).isNotNegative();
     }
 
     // Test 16 — sync_blocked_returns403WithReason
@@ -230,7 +241,7 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
     // as if the verdict had been "ALLOWED" — see sync_malformedVerdict_failClosed_returns429Unavailable
     // in ExternalValidationSyncFailClosedTest for the fail-closed counterpart.
     @Test
-    void sync_malformedVerdict_failOpen_requestIsForwarded() {
+    void sync_malformedVerdict_failOpen_requestIsForwarded() throws InterruptedException {
         wireMock.stubFor(post(urlEqualTo("/external-validate"))
                 .willReturn(okJson("{\"verdict\":\"UNKNOWN\"}")));
 
@@ -242,6 +253,12 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(validationCallCount(SERVICE_NAME, Metrics.TYPE_SYNC, Metrics.RESULT_UNKNOWN_VERDICT) - before).isEqualTo(1.0);
+
+        // The body that carried no usable verdict is kept for the diagnosis
+        awaitEvents("package_name = 'lodash'", 1);
+        assertThat(jdbcClient.sql("SELECT verdict || ' ' || response_excerpt FROM external_validation_events"
+                        + " WHERE package_name = 'lodash'").query(String.class).single())
+                .isEqualTo("UNKNOWN {\"verdict\":\"UNKNOWN\"}");
 
         // Recorded as TIMEOUT, not cached as a real ALLOWED verdict
         Optional<ExternalValidationCacheEntry> cached = cacheDao.findByServiceAndPackage(SERVICE_NAME, "lodash", "npm", "4.17.21");
@@ -472,5 +489,16 @@ class ExternalValidationSyncTest extends BaseIntegrationTest {
                 wireMock.findAll(postRequestedFor(urlEqualTo("/external-validate")));
         assertThat(requests).hasSize(1);
         assertThat(requests.get(0).getBodyAsString()).doesNotContain("\"url\"");
+    }
+
+    // The validation history is written asynchronously, like the audit log.
+    private void awaitEvents(String where, int count) throws InterruptedException {
+        for (int i = 0; i < 50; i++) {
+            if (jdbcClient.sql("SELECT COUNT(*) FROM external_validation_events WHERE " + where)
+                    .query(Integer.class).single() >= count) {
+                return;
+            }
+            Thread.sleep(100);
+        }
     }
 }
