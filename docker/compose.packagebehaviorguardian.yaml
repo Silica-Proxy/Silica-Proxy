@@ -21,6 +21,9 @@ services:
       # and logged but never block. Set both to enforce: blocking=true, fail-open=false.
       - SILICAPROXY_EXTERNALVALIDATION_SERVICES_PACKAGEBEHAVIORGUARDIAN_BLOCKING=${PACKAGEBEHAVIORGUARDIAN_BLOCKING:-false}
       - SILICAPROXY_EXTERNALVALIDATION_SERVICES_PACKAGEBEHAVIORGUARDIAN_FAILOPEN=${PACKAGEBEHAVIORGUARDIAN_FAIL_OPEN:-true}
+      # Enforced mode only: hold a request without verdict up to N seconds for the callback instead
+      # of the 429 at once. 0 = 429 at once. Keep it below the repository manager's read timeout.
+      - SILICAPROXY_EXTERNALVALIDATION_SERVICES_PACKAGEBEHAVIORGUARDIAN_AWAITVERDICTSECONDS=${PACKAGEBEHAVIORGUARDIAN_AWAIT_VERDICT_SECONDS:-0}
       # Skip the scan when the upstream does not hold the requested artifact (404)
       - SILICAPROXY_EXTERNALVALIDATION_SERVICES_PACKAGEBEHAVIORGUARDIAN_HEADCHECK=true
       - SILICAPROXY_EXTERNALVALIDATION_SERVICES_PACKAGEBEHAVIORGUARDIAN_CACHETTLMINUTES=20160
