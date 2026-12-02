@@ -6,6 +6,8 @@ SilicaProxy is a **security proxy for artifact repositories** that intercepts ev
 
 It sits between your artifact repository and the public registries (npm, PyPI, Maven Central) and makes a security decision on each package — with minimal overhead on your CI/CD pipelines and dependency resolution.
 
+**Web console.** A web console for SilicaProxy exists: [Silica-Proxy-Interface](https://github.com/Silica-Proxy/Silica-Proxy-Interface). It lets you see what is blocked and why, browse the audit log and the validation history, and run operator actions from your browser.
+
 ---
 
 ## Why SilicaProxy?
@@ -78,12 +80,19 @@ Artifact Repository
 ```bash
 git clone https://github.com/Silica-Proxy/Silica-Proxy.git
 cd Silica-Proxy/docker
-cp .env.example .env   # set POSTGRES_PASSWORD, SILICAPROXY_SSL_MITM_CA_KEYSTORE_PASSWORD, SILICAPROXY_API_KEY_ACTION
+cp .env.example .env   # set the passwords, the API keys and the console account (see the comments)
 docker compose up -d
 docker compose ps      # wait until silicaproxy is "healthy"
 ```
 
-SilicaProxy listens on **port 8080**: it is both the proxy and the REST API. Check its health with the action key you put in `.env`:
+Two ports are exposed:
+
+| Port | Service |
+|---|---|
+| **8080** | SilicaProxy: the proxy and the REST API |
+| **8090** | **Web console** ([Silica-Proxy-Interface](https://github.com/Silica-Proxy/Silica-Proxy-Interface)): open http://localhost:8090 and sign in with the `CONSOLE_ADMIN_USERNAME` / password you set in `.env` |
+
+Check SilicaProxy's health with the action key you put in `.env`:
 
 ```bash
 export KEY=<SILICAPROXY_API_KEY_ACTION>
@@ -166,6 +175,7 @@ Production setup (`docker run`, several instances, JAR, memory): [Deployment](do
 | Every configuration property and environment variable | [Configuration](docs/configuration.md) |
 | REST endpoints, authentication, blocked-response format and `step` values | [API](docs/api.md) |
 | Observability, health probes, audit log, JVM and PostgreSQL tuning, Prometheus metrics | [Operations](docs/operations.md) |
+| **Web console**: blocked packages, audit log, validation history, operator actions | [Silica-Proxy-Interface](https://github.com/Silica-Proxy/Silica-Proxy-Interface) |
 | Adding the Package-Name-Guardian and Package-Behavior-Guardian scanners with Docker Compose | [Advanced setup](docs/advanced-setup.md) |
 
 Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), which also describes the package structure. To report a vulnerability, see [SECURITY.md](SECURITY.md).

@@ -1,6 +1,6 @@
-# SilicaProxy + PostgreSQL. External scanners are added by the other compose.*.yaml files.
+# SilicaProxy + its web console + PostgreSQL. External scanners are added by the other compose.*.yaml files.
 #
-#   cp .env.example .env    # then set the passwords and the API key (GitOps repository: optional)
+#   cp .env.example .env    # then set the passwords, the API keys and the console account (GitOps repository: optional)
 #   docker compose up -d
 #
 # See docs/advanced-setup.md to add PackageNameGuardian and PackageBehaviorGuardian.
@@ -52,6 +52,41 @@ services:
       start_period: 60s
     depends_on:
       postgresdb:
+        condition: service_healthy
+
+  # Web administration console (Silica-Proxy-Interface). It talks to SilicaProxy only through its HTTP API
+  # (port 8089 on the private network, AUDIT key for reads, ACTION key for operator actions) and keeps no state.
+  silicaproxy-console:
+    image: ${SILICAPROXY_CONSOLE_IMAGE:-silicaproxy/silicaproxyinterface:latest}
+    restart: unless-stopped
+    ports:
+      - ${SILICAPROXY_CONSOLE_PORT:-8090}:8090
+    environment:
+      - SILICAPROXY_BASE_URL=http://silicaproxy:8089
+      - SILICAPROXY_API_KEY_AUDIT=${SILICAPROXY_API_KEY_AUDIT:?SILICAPROXY_API_KEY_AUDIT must be set in .env (used by the console)}
+      - SILICAPROXY_API_KEY_ACTION=${SILICAPROXY_API_KEY_ACTION:?SILICAPROXY_API_KEY_ACTION must be set in .env}
+      # Signs the login cookie: keep it stable, or every restart logs the users out
+      - CONSOLE_SESSION_SECRET=${CONSOLE_SESSION_SECRET:?CONSOLE_SESSION_SECRET must be set in .env}
+      - CONSOLE_SESSION_TIMEOUT=${CONSOLE_SESSION_TIMEOUT:-8h}
+      # Operator account (role OPERATOR: read + actions). The hash is "{bcrypt}$2y$10$...", single-quoted in .env
+      - CONSOLE_USERS_0_USERNAME=${CONSOLE_ADMIN_USERNAME:-admin}
+      - CONSOLE_USERS_0_PASSWORDHASH=${CONSOLE_ADMIN_PASSWORD_HASH:?CONSOLE_ADMIN_PASSWORD_HASH must be set in .env}
+      - CONSOLE_USERS_0_ROLE=OPERATOR
+      - GRAFANA_URL=${GRAFANA_URL:-}
+    deploy:
+      resources:
+        limits:
+          memory: ${SILICAPROXY_CONSOLE_MEMORY_LIMIT:-512m}
+    networks:
+      - silicaproxy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://localhost:8090/actuator/health/readiness']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      silicaproxy:
         condition: service_healthy
 
   # One PostgreSQL server for every service, one database each. The databases are created on the

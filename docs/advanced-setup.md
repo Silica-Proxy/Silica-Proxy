@@ -6,7 +6,7 @@ each with its own Compose file in [`docker/`](../docker):
 
 | File | Adds | Mode | What it checks |
 |---|---|---|---|
-| [`compose.yaml`](../docker/compose.yaml) | SilicaProxy + PostgreSQL | — | the base stack |
+| [`compose.yaml`](../docker/compose.yaml) | SilicaProxy + console + PostgreSQL | — | the base stack |
 | [`compose.packagenameguardian.yaml`](../docker/compose.packagenameguardian.yaml) | [Package-Name-Guardian](https://github.com/Silica-Proxy/Package-Name-Guardian) | sync | the **name**: typosquats of popular packages (`crossenv` for `cross-env`) |
 | [`compose.packagebehaviorguardian.yaml`](../docker/compose.packagebehaviorguardian.yaml) | [Package-Behavior-Guardian](https://github.com/Silica-Proxy/Package-Behavior-Guardian) | async | the **content**: static analysis of what a version does (install scripts, credential theft, payloads) |
 

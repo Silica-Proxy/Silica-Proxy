@@ -39,15 +39,16 @@ docker run -d --name silicaproxy --network silicaproxy -p 8080:8080 \
 
 ## Production — Docker Compose
 
-[`docker/compose.yaml`](../docker/compose.yaml) starts SilicaProxy with a dedicated PostgreSQL 18, the CA keystore and the logs on named volumes, and the API protected by keys:
+[`docker/compose.yaml`](../docker/compose.yaml) starts SilicaProxy and its web console ([Silica-Proxy-Interface](https://github.com/Silica-Proxy/Silica-Proxy-Interface)) with a dedicated PostgreSQL 18, the CA keystore and the logs on named volumes, and the API protected by keys:
 
 ```bash
 cd docker
-cp .env.example .env   # set the passwords and the action API key
+cp .env.example .env   # set the passwords, the action and audit API keys, the console secret and account
 docker compose up -d
 ```
 
-- Only port `8080` is published (`SILICAPROXY_PROXY_PORT` to change the host port): it serves both the proxy and the REST API / actuator.
+- Port `8080` serves both the proxy and the REST API / actuator (`SILICAPROXY_PROXY_PORT` to change the host port).
+- Port `8090` serves the web console (`SILICAPROXY_CONSOLE_PORT` to change the host port). It reaches SilicaProxy on the private Docker network with `SILICAPROXY_API_KEY_AUDIT` (reads) and `SILICAPROXY_API_KEY_ACTION` (operator actions). Log in with `CONSOLE_ADMIN_USERNAME` and the password hashed in `CONSOLE_ADMIN_PASSWORD_HASH` (single-quoted in `.env`); keep `CONSOLE_SESSION_SECRET` stable, or every restart logs the users out.
 - Retrieve the CA certificate to import into your artifact repository with `curl -H "Authorization: Bearer $SILICAPROXY_API_KEY_ACTION" http://localhost:8080/api/monitoring/ca-cert > silicaproxy-ca.crt` (or with `SILICAPROXY_API_KEY_READ`, optional, if you set one).
 - External scanners (Package-Name-Guardian, Package-Behavior-Guardian) are added by their own Compose files next to `compose.yaml`: see [Advanced setup](advanced-setup.md).
 - One PostgreSQL server holds every database (`db_silica`, `db_packagenameguardian`, `db_packagebehaviorguardian`), created by [`docker/postgres/init-multiple-dbs.sh`](../docker/postgres/init-multiple-dbs.sh) on the first start only, when the `postgres-data` volume is empty.
