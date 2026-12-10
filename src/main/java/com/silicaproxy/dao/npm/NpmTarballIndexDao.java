@@ -21,12 +21,12 @@ import com.silicaproxy.model.dto.PackageMetadataResult;
 import io.micrometer.core.annotation.Timed;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -56,11 +56,9 @@ public class NpmTarballIndexDao {
             "  expires_at = EXCLUDED.expires_at";
 
     private final JdbcClient jdbcClient;
-    private final JdbcTemplate jdbcTemplate;
 
-    public NpmTarballIndexDao(JdbcClient jdbcClient, JdbcTemplate jdbcTemplate) {
+    public NpmTarballIndexDao(JdbcClient jdbcClient) {
         this.jdbcClient = jdbcClient;
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     /**
@@ -80,17 +78,20 @@ public class NpmTarballIndexDao {
     public void saveAll(List<PendingEntry> entries) {
         for (int from = 0; from < entries.size(); from += BATCH_SIZE) {
             List<PendingEntry> chunk = entries.subList(from, Math.min(from + BATCH_SIZE, entries.size()));
-            jdbcTemplate.batchUpdate(UPSERT_SQL, chunk, chunk.size(), (ps, pending) -> {
+            JdbcClient.BatchSpec batch = jdbcClient.sql(UPSERT_SQL).batch();
+            for (PendingEntry pending : chunk) {
                 NpmTarballEntry e = pending.entry();
-                ps.setString(1, e.tarballUrl());
-                ps.setString(2, e.packageName());
-                ps.setString(3, e.packageVersion());
-                ps.setTimestamp(4, e.publishedAt() != null ? Timestamp.from(e.publishedAt()) : null);
-                ps.setBoolean(5, e.deprecated());
-                ps.setString(6, e.deprecationReason());
-                ps.setString(7, e.packumentUrl());
-                ps.setTimestamp(8, Timestamp.from(pending.expiresAt()));
-            });
+                batch.entry(Arrays.asList(
+                        e.tarballUrl(),
+                        e.packageName(),
+                        e.packageVersion(),
+                        e.publishedAt() != null ? Timestamp.from(e.publishedAt()) : null,
+                        e.deprecated(),
+                        e.deprecationReason(),
+                        e.packumentUrl(),
+                        Timestamp.from(pending.expiresAt())));
+            }
+            batch.update();
         }
     }
 
