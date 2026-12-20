@@ -28,6 +28,7 @@ import com.silicaproxy.model.dto.DecisionSource;
 import com.silicaproxy.model.dto.ExternalValidationOutcome;
 import com.silicaproxy.model.entity.ExternalValidationCacheEntry;
 import com.silicaproxy.model.entity.ExternalValidationVerdictEntry;
+import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationMode;
 import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationServiceProperties;
@@ -74,6 +75,7 @@ public class ExternalValidationService {
     private final UpstreamExistenceChecker headChecker;
     private final AsyncVerdictWaiter verdictWaiter;
     private final ExternalValidationHistory history;
+    private final EnforcementProperties enforcement;
 
     public ExternalValidationService(
             SilicaProxyProperties properties,
@@ -84,7 +86,9 @@ public class ExternalValidationService {
             ExternalValidationMetrics metrics,
             UpstreamExistenceChecker headChecker,
             AsyncVerdictWaiter verdictWaiter,
-            ExternalValidationHistory history) {
+            ExternalValidationHistory history,
+            EnforcementProperties enforcement) {
+        this.enforcement = enforcement;
         this.properties = properties;
         this.history = history;
         this.verdictWaiter = verdictWaiter;
@@ -553,6 +557,12 @@ public class ExternalValidationService {
         List<ServiceResult> outcomes = new ArrayList<>(cacheStates.size());
         for (int i = 0; i < futures.size(); i++) {
             outcomes.add(futures.get(i).join().orElse(cacheStates.get(i)));
+        }
+
+        // Observation mode : the request goes through whatever the verdict, holding it would only slow the
+        // client down. The callback still records the verdict when it comes.
+        if (enforcement.observing()) {
+            return outcomes;
         }
 
         Instant start = Instant.now();

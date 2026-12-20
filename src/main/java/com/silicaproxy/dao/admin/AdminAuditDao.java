@@ -87,7 +87,7 @@ public class AdminAuditDao {
             @Nullable Instant validationAt) {
 
         public boolean retryLater() {
-            return DecisionSources.RETRY_LATER.contains(decisionSource);
+            return DecisionSources.retryLater(verdict, decisionSource);
         }
 
         public String client() {
@@ -125,7 +125,11 @@ public class AdminAuditDao {
             if ("RETRY".equals(verdict)) {
                 where.and(DecisionSources.SQL_RETRY_LATER);
             } else if ("BLOCK".equals(verdict)) {
-                where.and("verdict = 'BLOCK' AND NOT " + DecisionSources.SQL_RETRY_LATER);
+                where.and(DecisionSources.SQL_BLOCKED);
+            } else if ("WOULD_BLOCK".equals(verdict)) {
+                where.and(DecisionSources.SQL_WOULD_BLOCK);
+            } else if ("WOULD_RETRY".equals(verdict)) {
+                where.and(DecisionSources.SQL_WOULD_RETRY);
             } else {
                 where.andIfPresent("verdict = :verdict", "verdict", verdict);
             }
@@ -226,9 +230,11 @@ public class AdminAuditDao {
     // ── Aggregates ──────────────────────────────────────────────────────────────────────────
 
     /**
-     * Number of decisions by kind over a window.
+     * Number of decisions by kind over a window. {@code wouldBlock} and {@code wouldRetry} were let through
+     * by the observation mode, and would have been answered 403 and 429.
      */
-    public record Totals(long total, long allowed, long blocked, long retryLater, double avgMs, double p95Ms) {
+    public record Totals(long total, long allowed, long blocked, long retryLater, long wouldBlock, long wouldRetry,
+                         double avgMs, double p95Ms) {
 
         public double blockedPercent() {
             return total == 0 ? 0 : 100.0 * blocked / total;
@@ -239,20 +245,23 @@ public class AdminAuditDao {
         SqlWhere where = AuditFilter.between(from, to).where().andIfPresent("ecosystem = :ecosystem", "ecosystem", ecosystem);
         String sql = "SELECT count(*) AS total,"
                 + " count(*) FILTER (WHERE verdict = 'ALLOW') AS allowed,"
-                + " count(*) FILTER (WHERE verdict = 'BLOCK' AND NOT " + DecisionSources.SQL_RETRY_LATER + ") AS blocked,"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_BLOCKED + ") AS blocked,"
                 + " count(*) FILTER (WHERE " + DecisionSources.SQL_RETRY_LATER + ") AS retry_later,"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_WOULD_BLOCK + ") AS would_block,"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_WOULD_RETRY + ") AS would_retry,"
                 + " COALESCE(avg(execution_time_ms), 0) AS avg_ms,"
                 + " COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY execution_time_ms), 0) AS p95_ms"
                 + " FROM proxy_audit_logs" + where.sql();
         return where.bind(jdbc.sql(sql)).query((rs, n) -> new Totals(
                 rs.getLong("total"), rs.getLong("allowed"), rs.getLong("blocked"), rs.getLong("retry_later"),
+                rs.getLong("would_block"), rs.getLong("would_retry"),
                 rs.getDouble("avg_ms"), rs.getDouble("p95_ms"))).single();
     }
 
     /**
      * Decisions of one time bucket.
      */
-    public record Bucket(Instant start, long allowed, long blocked, long retryLater) {
+    public record Bucket(Instant start, long allowed, long blocked, long retryLater, long wouldBlock) {
     }
 
     public List<Bucket> timeSeries(Instant from, Instant to, @Nullable String ecosystem, String unit) {
@@ -262,11 +271,13 @@ public class AdminAuditDao {
         SqlWhere where = AuditFilter.between(from, to).where().andIfPresent("ecosystem = :ecosystem", "ecosystem", ecosystem);
         String sql = "SELECT date_trunc('" + unit + "', timestamp) AS bucket,"
                 + " count(*) FILTER (WHERE verdict = 'ALLOW') AS allowed,"
-                + " count(*) FILTER (WHERE verdict = 'BLOCK' AND NOT " + DecisionSources.SQL_RETRY_LATER + ") AS blocked,"
-                + " count(*) FILTER (WHERE " + DecisionSources.SQL_RETRY_LATER + ") AS retry_later"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_BLOCKED + ") AS blocked,"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_RETRY_LATER + ") AS retry_later,"
+                + " count(*) FILTER (WHERE " + DecisionSources.SQL_WOULD_BLOCK + ") AS would_block"
                 + " FROM proxy_audit_logs" + where.sql() + " GROUP BY bucket ORDER BY bucket";
         return where.bind(jdbc.sql(sql)).query((rs, n) -> new Bucket(
-                rs.getTimestamp("bucket").toInstant(), rs.getLong("allowed"), rs.getLong("blocked"), rs.getLong("retry_later")))
+                rs.getTimestamp("bucket").toInstant(), rs.getLong("allowed"), rs.getLong("blocked"), rs.getLong("retry_later"),
+                rs.getLong("would_block")))
                 .list();
     }
 
@@ -277,8 +288,17 @@ public class AdminAuditDao {
     }
 
     public List<Count> blocksBySource(Instant from, Instant to, @Nullable String ecosystem) {
+        return countBySource("verdict = 'BLOCK'", from, to, ecosystem);
+    }
+
+    /** Decisions let through by the observation mode, by the check that would have blocked them. */
+    public List<Count> wouldBlocksBySource(Instant from, Instant to, @Nullable String ecosystem) {
+        return countBySource("verdict = 'WOULD_BLOCK'", from, to, ecosystem);
+    }
+
+    private List<Count> countBySource(String condition, Instant from, Instant to, @Nullable String ecosystem) {
         SqlWhere where = AuditFilter.between(from, to).where()
-                .and("verdict = 'BLOCK'")
+                .and(condition)
                 .andIfPresent("ecosystem = :ecosystem", "ecosystem", ecosystem);
         String sql = "SELECT decision_source AS key, '' AS detail, count(*) AS n FROM proxy_audit_logs" + where.sql()
                 + " GROUP BY decision_source ORDER BY n DESC";
@@ -286,8 +306,16 @@ public class AdminAuditDao {
     }
 
     public List<Count> topBlockedPackages(Instant from, Instant to, @Nullable String ecosystem, int limit) {
+        return topPackages(DecisionSources.SQL_BLOCKED, from, to, ecosystem, limit);
+    }
+
+    public List<Count> topWouldBlockPackages(Instant from, Instant to, @Nullable String ecosystem, int limit) {
+        return topPackages(DecisionSources.SQL_WOULD_BLOCK, from, to, ecosystem, limit);
+    }
+
+    private List<Count> topPackages(String condition, Instant from, Instant to, @Nullable String ecosystem, int limit) {
         SqlWhere where = AuditFilter.between(from, to).where()
-                .and("verdict = 'BLOCK' AND NOT " + DecisionSources.SQL_RETRY_LATER)
+                .and(condition)
                 .andIfPresent("ecosystem = :ecosystem", "ecosystem", ecosystem);
         String sql = "SELECT package_name AS key, ecosystem AS detail, count(*) AS n FROM proxy_audit_logs" + where.sql()
                 + " GROUP BY package_name, ecosystem ORDER BY n DESC LIMIT :limit";
@@ -296,7 +324,7 @@ public class AdminAuditDao {
 
     public List<Count> topBlockedClients(Instant from, Instant to, @Nullable String ecosystem, int limit) {
         SqlWhere where = AuditFilter.between(from, to).where()
-                .and("verdict = 'BLOCK' AND NOT " + DecisionSources.SQL_RETRY_LATER)
+                .and(DecisionSources.SQL_BLOCKED)
                 .andIfPresent("ecosystem = :ecosystem", "ecosystem", ecosystem);
         String sql = "SELECT COALESCE(NULLIF(client_id, ''), client_ip, 'inconnu') AS key,"
                 + " COALESCE(max(client_ip), '') AS detail, count(*) AS n FROM proxy_audit_logs" + where.sql()
@@ -313,7 +341,7 @@ public class AdminAuditDao {
                               @Nullable String lastReason) {
 
         public boolean retryLater() {
-            return DecisionSources.RETRY_LATER.contains(lastSource);
+            return DecisionSources.retryLater(lastVerdict, lastSource);
         }
     }
 

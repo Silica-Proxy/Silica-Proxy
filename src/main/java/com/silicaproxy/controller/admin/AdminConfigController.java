@@ -20,6 +20,7 @@ package com.silicaproxy.controller.admin;
 import com.silicaproxy.config.ApiKeyScope;
 import com.silicaproxy.config.ConfigTreePrinter;
 import com.silicaproxy.config.RequiresApiKey;
+import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
@@ -43,12 +44,14 @@ public class AdminConfigController {
 
     public AdminConfigController(SilicaProxyProperties silicaProxy, NpmPackumentIndexProperties npmPackumentIndex,
                                  ResponseIdentificationProperties responseIdentification,
-                                 UpstreamThrottleProperties upstreamThrottle) {
+                                 UpstreamThrottleProperties upstreamThrottle,
+                                 EnforcementProperties enforcement) {
         // Bound once at startup and immutable : flattened once.
         Map<String, String> flat = new LinkedHashMap<>(ConfigTreePrinter.flatten(silicaProxy));
         ConfigTreePrinter.flatten(npmPackumentIndex).forEach((k, v) -> flat.put("npm-packument-index." + k, v));
         ConfigTreePrinter.flatten(responseIdentification).forEach((k, v) -> flat.put("response-identification." + k, v));
         ConfigTreePrinter.flatten(upstreamThrottle).forEach((k, v) -> flat.put("upstream-throttle." + k, v));
+        ConfigTreePrinter.flatten(enforcement).forEach((k, v) -> flat.put("enforcement." + k, v));
         this.properties = Map.copyOf(flat);
     }
 

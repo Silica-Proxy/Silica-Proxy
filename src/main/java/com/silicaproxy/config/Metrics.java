@@ -44,6 +44,7 @@ public final class Metrics {
 
     // ---- ProxyController ----
     public static final String DECISIONS_METRIC = "silicaproxy.controller.decisions";
+    public static final String OBSERVING_METRIC = "silicaproxy.enforcement.observing";
     public static final String BYPASS_METRIC = "silicaproxy.controller.security.bypass";
 
     // ---- ResponseIdentificationService / ProxyController (identification from the response) ----

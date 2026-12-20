@@ -166,6 +166,7 @@ Production setup (`docker run`, several instances, JAR, memory): [Deployment](do
 |---|---|
 | Connecting Nexus, Artifactory or another artifact repository: outbound proxy, CA trust, what a 403 / 429 means | [Integration](docs/integration.md) |
 | Running in production: `docker run`, several instances, JAR, memory | [Deployment](docs/deployment.md) |
+| **First rollout**: see what would be blocked without blocking anything | [Observation mode](docs/observation-mode.md) |
 | Why a package was blocked, diagnostic endpoints, making an exception, common problems | [Troubleshooting](docs/troubleshooting.md) |
 | Writing allow/block rules: version and name patterns, conflicts, severity thresholds, internal namespaces | [Company policies](docs/policies.md) |
 | The decision pipeline, fail-open / fail-closed, upstream rate limiting, vulnerability sources, live API fallback | [How it works](docs/how-it-works.md) |

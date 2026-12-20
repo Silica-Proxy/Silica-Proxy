@@ -88,6 +88,13 @@ silicaproxy:
     # Artifactory / Nexus never relay the end client's address : listing them here is useless.
     trusted-proxies: "${SILICAPROXY_PROXY_TRUSTED_PROXIES:}"
 
+  # Blocks applied (ENFORCE) or only recorded (OBSERVE) : in OBSERVE, a package that would be blocked is
+  # downloaded and audited as WOULD_BLOCK. For a first rollout ; the proxy then does NOT protect.
+  enforcement:
+    mode: ENFORCE
+    # OBSERVE only : known malware (MAL- advisory or OpenSSF source) is still blocked
+    block-malware: true
+
   # 1. Temporal quarantine configuration (Anti-Typosquatting)
   quarantine:
     # Global activation of age check

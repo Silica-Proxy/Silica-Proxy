@@ -20,6 +20,7 @@ package com.silicaproxy;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.AdminApiProperties;
@@ -33,7 +34,7 @@ import com.silicaproxy.properties.UpstreamThrottleProperties;
  */
 @SpringBootApplication
 @EnableConfigurationProperties({SilicaProxyProperties.class, AdminApiProperties.class, NpmPackumentIndexProperties.class,
-        ResponseIdentificationProperties.class, UpstreamThrottleProperties.class})
+        ResponseIdentificationProperties.class, UpstreamThrottleProperties.class, EnforcementProperties.class})
 public class ProxyApplication {
 
     public static void main(String[] args) {

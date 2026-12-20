@@ -79,7 +79,8 @@ class ExternalValidationServiceStartupTest {
                 mock(ExternalValidationMetrics.class),
                 mock(UpstreamExistenceChecker.class),
                 mock(AsyncVerdictWaiter.class),
-                mock(ExternalValidationHistory.class));
+                mock(ExternalValidationHistory.class),
+                com.silicaproxy.properties.EnforcementProperties.defaults());
     }
 
     @Test

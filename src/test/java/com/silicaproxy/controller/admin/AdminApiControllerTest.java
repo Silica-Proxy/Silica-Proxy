@@ -143,6 +143,29 @@ class AdminApiControllerTest extends BaseIntegrationTest {
     }
 
     @Test
+    void observedBlocksAreCountedApartFromAppliedOnes() {
+        audit("left-pad", "1", "BLOCK", "PUBLIC_VULN_MALWARE", "ci", 40);
+        audit("vite", "8", "WOULD_BLOCK", "REGISTRY_QUARANTINE", "ci", 30);
+        audit("vite", "9", "WOULD_BLOCK", "REGISTRY_QUARANTINE", "ci", 20);
+        audit("pending", "1", "WOULD_BLOCK", "EXTERNAL_VALIDATION_PENDING", "ci", 10);
+
+        JsonNode summary = get("/api/admin/audit/summary?bucket=hour");
+        JsonNode totals = summary.get("totals");
+        assertThat(totals.get("blocked").asLong()).isEqualTo(1);
+        assertThat(totals.get("retryLater").asLong()).isZero();
+        assertThat(totals.get("wouldBlock").asLong()).isEqualTo(2);
+        assertThat(totals.get("wouldRetry").asLong()).isEqualTo(1);
+        assertThat(summary.get("blocksBySource").size()).isEqualTo(1);
+        assertThat(summary.get("wouldBlocksBySource").get(0).get("key").asString()).isEqualTo("REGISTRY_QUARANTINE");
+        assertThat(summary.get("topWouldBlockPackages").size()).isEqualTo(1);
+        assertThat(summary.get("topWouldBlockPackages").get(0).get("count").asLong()).isEqualTo(2);
+
+        assertThat(packages(get("/api/admin/audit/decisions?verdict=WOULD_BLOCK").get("rows"))).containsExactly("vite", "vite");
+        assertThat(packages(get("/api/admin/audit/decisions?verdict=WOULD_RETRY").get("rows"))).containsExactly("pending");
+        assertThat(packages(get("/api/admin/audit/decisions?verdict=RETRY").get("rows"))).isEmpty();
+    }
+
+    @Test
     void versionsAndDistinctDecisionsOfAPackage() {
         audit("left-pad", "1.3.0", "ALLOW", "API_CACHE", "ci", 30);
         audit("left-pad", "1.3.0", "BLOCK", "REGISTRY_QUARANTINE", "dev", 10);

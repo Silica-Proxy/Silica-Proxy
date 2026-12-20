@@ -454,8 +454,10 @@ public class SecurityService {
             return DecisionResult.allow(source, "Validated via external fallback API " + providerLabel + ".");
         }
         String ids = result.vulnerabilityIds().isEmpty() ? "" : " (" + String.join(", ", result.vulnerabilityIds()) + ")";
-        return DecisionResult.block(source,
-                "The package contains a vulnerability reported by external API " + providerLabel + ids + ".");
+        String reason = "The package contains a vulnerability reported by external API " + providerLabel + ids + ".";
+        return result.vulnerabilityIds().stream().anyMatch(id -> id.startsWith(DecisionResult.MALWARE_ID_PREFIX))
+                ? DecisionResult.blockMalware(source, reason)
+                : DecisionResult.block(source, reason);
     }
 
     private boolean isDeprecationFilteringEnabled(String ecosystem) {

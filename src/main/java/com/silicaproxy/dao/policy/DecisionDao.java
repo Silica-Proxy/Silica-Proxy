@@ -92,7 +92,7 @@ public class DecisionDao {
                     :packageVersion::varchar AS p_version, 
                     :ecosystem::varchar AS p_ecosystem
             )
-            SELECT source_type AS "sourceType", result, reason FROM (
+            SELECT source_type AS "sourceType", result, reason, malware FROM (
                 -- PRIORITY 1 : Company allow or block rules (company_policies)
                 -- package_name may itself be a '*' wildcard pattern (e.g. "@Toto/Titi*"), but
                 -- 'x' is NOT a wildcard here (unlike version_pattern) : real package names
@@ -108,7 +108,8 @@ public class DecisionDao {
                        -- Mapped onto the Verdict enum : ALLOW and BLOCK are kept as is, anything
                        -- else fails closed as a BLOCK.
                        CASE WHEN policy_action = 'ALLOW' THEN 'ALLOW' ELSE 'BLOCK' END AS result,
-                       reason
+                       reason,
+                       FALSE AS malware
                 FROM company_policies, checked_package
                 WHERE p_name LIKE
                       REPLACE(REPLACE(REPLACE(package_name, '_', '\\_'), '%', '\\%'), '*', '%') ESCAPE '\\'
@@ -132,7 +133,9 @@ public class DecisionDao {
                 SELECT 2 AS priority, 0 AS specificity,
                        CASE WHEN """ + malwarePredicate("id", "source") + """
                              THEN 'PUBLIC_VULN_MALWARE' ELSE 'PUBLIC_VULN' END AS source_type,
-                       'BLOCK' AS result, summary AS reason
+                       'BLOCK' AS result, summary AS reason,
+                       """ + malwarePredicate("id", "source") + """
+                             AS malware
                 FROM public_vulnerabilities, checked_package
                 WHERE package_name = p_name
                   AND ecosystem = p_ecosystem
@@ -156,7 +159,9 @@ public class DecisionDao {
                              THEN 'PUBLIC_VULN_MALWARE' ELSE 'PUBLIC_VULN_ANOMALY' END AS source_type,
                        'BLOCK' AS result,
                        'Data-quality anomaly during OSV ingestion: this exact package/version was '
-                       || 'listed as affected inside advisory ' || vulnerability_id AS reason
+                       || 'listed as affected inside advisory ' || vulnerability_id AS reason,
+                       """ + malwarePredicate("anomaly.vulnerability_id", "anomaly.source") + """
+                             AS malware
                 -- Same threshold as PUBLIC_VULN, on the anomaly's own score or, when it has none,
                 -- on the (possibly inherited) score of its advisory ; malwares bypass it.
                 FROM vulnerability_ingestion_anomalies anomaly
@@ -182,7 +187,10 @@ public class DecisionDao {
                             ELSE 'Blocked by cached ' || COALESCE(api_source, 'API') || ' verdict'
                                  || COALESCE(': ' || (SELECT string_agg(vuln_id, ', ')
                                                       FROM jsonb_array_elements_text(scan_details -> 'vulnerabilityIds') AS vuln_id), '')
-                       END AS reason
+                       END AS reason,
+                       NOT is_secure AND EXISTS (
+                           SELECT 1 FROM jsonb_array_elements_text(scan_details -> 'vulnerabilityIds') AS vuln_id
+                           WHERE vuln_id LIKE 'MAL-%') AS malware
                 FROM api_cache, checked_package
                 WHERE package_name = p_name AND ecosystem = p_ecosystem
                   AND package_version = p_version AND expires_at > CURRENT_TIMESTAMP
@@ -204,6 +212,27 @@ public class DecisionDao {
                 .param("severityFloor", threshold.severityFloor())
                 .param("blockUnknown", threshold.blockUnknown())
                 .query(DecisionResult.class)
+                .optional();
+    }
+
+    // Malware advisories enumerating this exact version, whatever else decides on it (company policy,
+    // CVE, cached verdict). The OSV ranges are covered by findRangeCandidates.
+    @Timed(value = "silicaproxy.dao.decision.findmalwaresummary",
+            description = "Duration of the local malware lookup in DecisionDao",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
+    public Optional<String> findMalwareSummary(String packageName, String packageVersion, String ecosystem) {
+        return jdbcClient.sql("""
+                SELECT COALESCE(summary, id) FROM public_vulnerabilities
+                WHERE package_name = :packageName AND ecosystem = :ecosystem
+                  AND affected_versions @> jsonb_build_array(:packageVersion::varchar)
+                  AND """ + malwarePredicate("id", "source") + """
+
+                ORDER BY id LIMIT 1
+                """)
+                .param("packageName", packageName)
+                .param("packageVersion", packageVersion)
+                .param("ecosystem", ecosystem)
+                .query(String.class)
                 .optional();
     }
 
