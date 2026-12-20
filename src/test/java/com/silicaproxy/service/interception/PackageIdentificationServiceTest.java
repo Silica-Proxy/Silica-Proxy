@@ -19,6 +19,9 @@ package com.silicaproxy.service.interception;
 
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties.UnidentifiedTarballAction;
+import com.silicaproxy.properties.SkillsProperties;
+import com.silicaproxy.properties.SkillsProperties.AgentFilesAction;
+import com.silicaproxy.properties.SkillsProperties.ArchiveInspectionProperties;
 import com.silicaproxy.service.interception.PackageIdentificationService.Identification;
 import com.silicaproxy.service.interception.PackageIdentificationService.Outcome;
 import org.junit.jupiter.api.Test;
@@ -240,5 +243,29 @@ class PackageIdentificationServiceTest {
                 "https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.9/slf4j-api-2.0.9.jar", headers);
 
         verify(urlParserService, never()).detectClientEcosystem(anyString(), any(HttpHeaders.class));
+    }
+
+    private Outcome skillOutcome(boolean enabled, AgentFilesAction action, boolean inspection, String url) {
+        parserReturns("unknown", "unknown", "unknown");
+        return new PackageIdentificationService(urlParserService, npmPackumentIndex,
+                new NpmPackumentIndexProperties(true, 1000, 60, 1024 * 1024, UnidentifiedTarballAction.ALLOW,
+                        128L * 1024 * 1024, 16),
+                new SkillsProperties(enabled, action, new ArchiveInspectionProperties(inspection, 1024, 1024, 1)))
+                .identify(url, url, headers).outcome();
+    }
+
+    @Test
+    void shouldRouteSkillDownloadsOnlyWhenEnabled() {
+        String skill = "https://raw.githubusercontent.com/acme/tools/main/SKILL.md";
+        String instructions = "https://raw.githubusercontent.com/acme/tools/main/CLAUDE.md";
+        String archive = "https://codeload.github.com/acme/tools/zip/main";
+
+        assertThat(skillOutcome(true, AgentFilesAction.REPORT, true, skill)).isEqualTo(Outcome.EVALUATE);
+        assertThat(skillOutcome(true, AgentFilesAction.REPORT, true, instructions)).isEqualTo(Outcome.REPORT_AGENT_FILES);
+        assertThat(skillOutcome(true, AgentFilesAction.BLOCK, true, instructions)).isEqualTo(Outcome.EVALUATE);
+        assertThat(skillOutcome(true, AgentFilesAction.REPORT, true, archive)).isEqualTo(Outcome.INSPECT_ARCHIVE);
+        assertThat(skillOutcome(true, AgentFilesAction.REPORT, false, archive)).isEqualTo(Outcome.BYPASS);
+        assertThat(skillOutcome(false, AgentFilesAction.BLOCK, true, skill)).isEqualTo(Outcome.BYPASS);
+        assertThat(skillOutcome(false, AgentFilesAction.BLOCK, true, archive)).isEqualTo(Outcome.BYPASS);
     }
 }

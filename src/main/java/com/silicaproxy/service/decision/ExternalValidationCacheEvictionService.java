@@ -19,8 +19,8 @@ package com.silicaproxy.service.decision;
 import com.silicaproxy.dao.policy.ExternalValidationCacheDao;
 import com.silicaproxy.dao.policy.ExternalValidationVerdictsDao;
 import com.silicaproxy.dao.policy.MetadataCacheDao;
+import com.silicaproxy.service.interception.PackageNames;
 import com.silicaproxy.service.interception.ParsedPackage;
-import com.silicaproxy.service.interception.PypiNames;
 import org.jspecify.annotations.NullMarked;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +48,8 @@ public class ExternalValidationCacheEvictionService {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExternalValidationCacheEvictionService.class);
 
-    private static final Set<String> ECOSYSTEMS = Set.of(ParsedPackage.NPM, ParsedPackage.PYPI, ParsedPackage.MAVEN);
+    private static final Set<String> ECOSYSTEMS =
+            Set.of(ParsedPackage.NPM, ParsedPackage.PYPI, ParsedPackage.MAVEN, ParsedPackage.SKILL);
 
     private final ExternalValidationCacheDao cacheDao;
     private final ExternalValidationVerdictsDao verdictsDao;
@@ -77,7 +78,7 @@ public class ExternalValidationCacheEvictionService {
             throw new IllegalArgumentException("Unsupported ecosystem : " + sanitize(ecosystem));
         }
         // Same keys as the proxy writes : ParsedPackage normalizes PyPI names (PEP 503).
-        String name = ParsedPackage.PYPI.equals(eco) ? PypiNames.normalize(packageName.trim()) : packageName.trim();
+        String name = PackageNames.normalize(eco, packageName.trim());
         String ver = version.trim();
 
         EvictionResult result = new EvictionResult(

@@ -36,7 +36,7 @@ Read-only endpoints used by the SilicaProxy Console and by any tooling that
 needs the proxy's data without access to its database. All parameters are optional unless noted.
 Time windows take ISO-8601 instants (`from`, `to`); `to` defaults to now and `from` to 24 h before `to`.
 A window may not exceed 92 days and `limit` is capped at 1000: wider requests answer `400` (ProblemDetail).
-`ecosystem` is `npm`, `pypi` or `maven`.
+`ecosystem` is `npm`, `pypi`, `maven` or `skill`.
 The admin API shares the database and its connection pool with the proxy decisions, so it is bounded:
 a query running longer than `silicaproxy.admin-api.query-timeout-seconds` (30) is cancelled and answered **503**,
 and beyond `max-concurrent-requests` (4) admin requests in progress a new one waits `acquire-timeout-millis` (2 s)
@@ -105,6 +105,9 @@ The `step` field indicates which pipeline stage made the blocking decision:
 | `REGISTRY_QUARANTINE` | Package too recently published (anti-typosquatting) |
 | `REGISTRY_NOT_FOUND` | Version unknown to every registry consulted, with `quarantine.unknown-version-action: BLOCK` — never cached |
 | `UNIDENTIFIED_ARTIFACT` | npm tarball identified neither by its URL nor by a relayed packument, with `npm-packument-index.unidentified-tarball-action: BLOCK` ([details](package-identification.md#npm-tarball-identification)) |
+| `SKILL_UNPINNED` | [Agent skill](skills.md) requested at anything but a full commit SHA |
+| `SKILL_NOT_VETTED` | Agent skill that no rule allows and no external validation service checks |
+| `AGENT_FILES_DETECTED` | Never blocks: agent instructions (`CLAUDE.md`…) relayed and recorded in the audit log |
 | `EXTERNAL_VALIDATION` | External validation service (sync or async) — a real `BLOCKED` verdict, answered **403** |
 | `EXTERNAL_VALIDATION_PENDING` | A blocking `fail-open: false` service is still scanning (async callback awaited, or concurrent sync call) — answered **429** with `Retry-After`, never cached ([details](external-validation.md#missing-verdict-fail-closed--429)) |
 | `EXTERNAL_VALIDATION_UNAVAILABLE` | A blocking `fail-open: false` service could not give a verdict (timeout, error, unexpected verdict, unacknowledged async trigger, no callback within `pending-ttl-minutes`) — answered **429** with `Retry-After`, never cached ([details](external-validation.md#missing-verdict-fail-closed--429)) |

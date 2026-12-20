@@ -23,6 +23,7 @@ import com.silicaproxy.config.RequiresApiKey;
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
+import com.silicaproxy.properties.SkillsProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -43,12 +44,13 @@ public class AdminConfigController {
 
     public AdminConfigController(SilicaProxyProperties silicaProxy, NpmPackumentIndexProperties npmPackumentIndex,
                                  ResponseIdentificationProperties responseIdentification,
-                                 UpstreamThrottleProperties upstreamThrottle) {
+                                 UpstreamThrottleProperties upstreamThrottle, SkillsProperties skills) {
         // Bound once at startup and immutable : flattened once.
         Map<String, String> flat = new LinkedHashMap<>(ConfigTreePrinter.flatten(silicaProxy));
         ConfigTreePrinter.flatten(npmPackumentIndex).forEach((k, v) -> flat.put("npm-packument-index." + k, v));
         ConfigTreePrinter.flatten(responseIdentification).forEach((k, v) -> flat.put("response-identification." + k, v));
         ConfigTreePrinter.flatten(upstreamThrottle).forEach((k, v) -> flat.put("upstream-throttle." + k, v));
+        ConfigTreePrinter.flatten(skills).forEach((k, v) -> flat.put("skills." + k, v));
         this.properties = Map.copyOf(flat);
     }
 

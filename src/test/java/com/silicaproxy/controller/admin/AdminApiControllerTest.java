@@ -295,4 +295,16 @@ class AdminApiControllerTest extends BaseIntegrationTest {
         assertThatThrownBy(() -> get("/api/admin/audit/decisions/999999?timestamp=2026-11-30T10:00:00Z"))
                 .isInstanceOf(HttpClientErrorException.NotFound.class);
     }
+
+    @Test
+    void skillsAreASupportedEcosystem() {
+        jdbcClient.sql("""
+                INSERT INTO company_policies (package_name, ecosystem, version_pattern, policy_action, reason, updated_by)
+                VALUES ('acme/tools', 'skill', '%', 'BLOCK', 'r', 'test')
+                """).update();
+
+        assertThat(get("/api/admin/policies?ecosystem=skill").size()).isEqualTo(1);
+        assertThat(get("/api/admin/audit/decisions?ecosystem=skill").get("rows").size()).isZero();
+        assertThat(get("/api/admin/config").get("properties").get("skills.enabled").asString()).isEqualTo("false");
+    }
 }

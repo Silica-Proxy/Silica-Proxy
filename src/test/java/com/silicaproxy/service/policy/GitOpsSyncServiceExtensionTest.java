@@ -488,4 +488,22 @@ class GitOpsSyncServiceExtensionTest {
     private static ArgumentCaptor<List<CompanyPolicy>> policyCaptor() {
         return ArgumentCaptor.forClass((Class<List<CompanyPolicy>>) (Class<?>) List.class);
     }
+
+    @Test
+    void shouldReadSkillsFileAndLowerCaseRepositories() throws Exception {
+        Files.writeString(tempDir.resolve("skills.yaml"), """
+                rules:
+                  - package: "Acme/Tools"
+                    version: "0123456789abcdef0123456789abcdef01234567"
+                    action: "allow"
+                    reason: "Reviewed"
+                """);
+
+        service.syncCompanyPolicies();
+
+        ArgumentCaptor<List<CompanyPolicy>> captor = policyCaptor();
+        verify(gitOpsDao).replaceCompanyPolicies(eq("skill"), captor.capture());
+        assertThat(captor.getValue()).singleElement()
+                .satisfies(policy -> assertThat(policy.packageName()).isEqualTo("acme/tools"));
+    }
 }

@@ -26,8 +26,8 @@ import com.silicaproxy.model.dto.GitOpsPolicyDto;
 import com.silicaproxy.model.dto.Verdict;
 import com.silicaproxy.model.entity.CompanyPolicy;
 import com.silicaproxy.properties.SilicaProxyProperties;
+import com.silicaproxy.service.interception.PackageNames;
 import com.silicaproxy.service.interception.ParsedPackage;
-import com.silicaproxy.service.interception.PypiNames;
 import com.silicaproxy.service.vulnerability.VulnerabilitySyncStatusService;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -170,15 +170,17 @@ public class GitOpsSyncService {
             @Nullable GitOpsPolicyDto npmDto = readPolicyFile(destinationDir, "npm.yaml");
             @Nullable GitOpsPolicyDto pypiDto = readPolicyFile(destinationDir, "pypi.yaml");
             @Nullable GitOpsPolicyDto mavenDto = readPolicyFile(destinationDir, "maven.yaml");
+            @Nullable GitOpsPolicyDto skillsDto = readPolicyFile(destinationDir, "skills.yaml");
 
-            long totalRules = countRules(npmDto) + countRules(pypiDto) + countRules(mavenDto);
+            long totalRules = countRules(npmDto) + countRules(pypiDto) + countRules(mavenDto) + countRules(skillsDto);
             syncStatusService.setItemsTotal(GITOPS_JOB_ID, totalRules);
             LOGGER.info("GitOps sync: {} policy rules to process across all ecosystems", totalRules);
 
             long processed = 0;
             processed += syncEcosystem("npm", "npm.yaml", npmDto, processed, totalRules);
             processed += syncEcosystem("pypi", "pypi.yaml", pypiDto, processed, totalRules);
-            syncEcosystem("maven", "maven.yaml", mavenDto, processed, totalRules);
+            processed += syncEcosystem("maven", "maven.yaml", mavenDto, processed, totalRules);
+            syncEcosystem(ParsedPackage.SKILL, "skills.yaml", skillsDto, processed, totalRules);
 
             LOGGER.info("GitOps synchronization completed successfully.");
             syncStatusService.completeTask(GITOPS_JOB_ID, nextRun);
@@ -203,6 +205,8 @@ public class GitOpsSyncService {
             case "pypi.yml" -> "pypi.yml";
             case "maven.yaml" -> "maven.yaml";
             case "maven.yml" -> "maven.yml";
+            case "skills.yaml" -> "skills.yaml";
+            case "skills.yml" -> "skills.yml";
             default -> throw new SecurityException("Refusing to read unrecognized GitOps file: " + filename);
         };
         File file = new File(baseDir, safeName);
@@ -351,7 +355,7 @@ public class GitOpsSyncService {
         // written "typing_extensions" or "PyYAML" must be stored normalized as well.
         // '*' wildcards are left untouched by the normalization.
         return new CompanyPolicy(
-                ParsedPackage.PYPI.equals(ecosystem) ? PypiNames.normalize(rulePackage) : rulePackage,
+                PackageNames.normalize(ecosystem, rulePackage),
                 ecosystem,
                 toSqlWildcardPattern(ruleVersion),
                 action,

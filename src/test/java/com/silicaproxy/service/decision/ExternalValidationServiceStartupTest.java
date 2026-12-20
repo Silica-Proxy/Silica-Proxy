@@ -26,10 +26,12 @@ import com.silicaproxy.dao.policy.ExternalValidationVerdictsDao;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
@@ -65,7 +67,7 @@ class ExternalValidationServiceStartupTest {
             new SilicaProxyProperties.HealthProperties(48),
             new SilicaProxyProperties.ExternalValidationProperties(callbackBaseUrl, false, Map.of(
                 "test-service", new SilicaProxyProperties.ExternalValidationServiceProperties(
-                    true, "http://example.com/validate", null, serviceMode, 1, true, true, 60, 30, false, 5, 10, 0)))
+                    true, "http://example.com/validate", null, serviceMode, 1, true, true, 60, 30, false, 5, 10, 0, List.of("npm", "pypi", "maven"))))
         );
     }
 
@@ -112,5 +114,41 @@ class ExternalValidationServiceStartupTest {
         ExternalValidationService service = makeService(makeProperties("http://proxy.example.com", SilicaProxyProperties.ExternalValidationMode.ASYNC));
 
         assertThatCode(service::logConfiguredServices).doesNotThrowAnyException();
+    }
+
+    private static SilicaProxyProperties.ExternalValidationServiceProperties service(boolean blocking, String... ecosystems) {
+        return new SilicaProxyProperties.ExternalValidationServiceProperties(true, "http://example.com/validate", null,
+                SilicaProxyProperties.ExternalValidationMode.SYNC, 1, true, blocking, 60, 30, false, 5, 10, 0,
+                List.of(ecosystems));
+    }
+
+    private ExternalValidationService makeService(SilicaProxyProperties.ExternalValidationServiceProperties service) {
+        SilicaProxyProperties properties = mock(SilicaProxyProperties.class);
+        org.mockito.Mockito.when(properties.externalValidation()).thenReturn(
+                new SilicaProxyProperties.ExternalValidationProperties(null, false, Map.of("scanner", service)));
+        return makeService(properties);
+    }
+
+    // Its BLOCKED verdict counts as an ALLOW, which would let a rejected skill through.
+    @Test
+    void shouldRefuseANonBlockingSkillService() {
+        ExternalValidationService service = makeService(service(false, "npm", "Skill"));
+
+        assertThatThrownBy(service::logConfiguredServices)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("blocking=true");
+        makeService(service(true, "skill")).logConfiguredServices();
+        makeService(service(false, "npm")).logConfiguredServices();
+    }
+
+    @Test
+    void shouldNotCallAServiceForAnotherEcosystem() {
+        assertThat(makeService(service(true, "npm")).checkExternalServices("acme/tools", "main", "skill", "http://x"))
+                .isEmpty();
+    }
+
+    @Test
+    void shouldRefuseAnUnknownEcosystem() {
+        assertThatThrownBy(() -> service(true, "skills")).isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -15,6 +15,13 @@ rules:
     action: "block"
     reason: "Typosquatting of the legitimate colorama package"
 
+  # ===== Agent skill installers =====
+  # Skills are only installed from the internal marketplace, after a security review.
+  - package: "skill-add"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
   # ===== Allow list =====
   - package: "requests"
     version: "*"

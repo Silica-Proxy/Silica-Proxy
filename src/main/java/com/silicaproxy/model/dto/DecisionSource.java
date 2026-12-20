@@ -49,5 +49,11 @@ public enum DecisionSource {
     DEPS_DEV,
     API_FALLBACK_ERROR,
     DEFAULT,
-    UNIDENTIFIED_ARTIFACT
+    UNIDENTIFIED_ARTIFACT,
+    // Skill requested at a branch or tag : its content may change after any validation.
+    SKILL_UNPINNED,
+    // Skill that no company policy allows and no external validation service covers.
+    SKILL_NOT_VETTED,
+    // Agent instructions or configuration relayed but reported (silicaproxy.skills.agent-files-action=REPORT).
+    AGENT_FILES_DETECTED
 }

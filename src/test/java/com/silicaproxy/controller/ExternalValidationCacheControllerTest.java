@@ -162,4 +162,19 @@ class ExternalValidationCacheControllerTest extends BaseIntegrationTest {
             return ResponseEntity.status(e.getStatusCode()).body(e.getResponseBodyAsString());
         }
     }
+
+    @Test
+    void shouldAcceptASkillWhateverItsCase() {
+        String sha = "0123456789abcdef0123456789abcdef01234567";
+        jdbcClient.sql("""
+                INSERT INTO external_validation_verdicts (service_name, package_name, ecosystem, package_version, reason)
+                VALUES ('skill-scanner', 'acme/tools', 'skill', ?, 'false positive')
+                """).param(sha).update();
+
+        ResponseEntity<String> response = delete("?ecosystem=skill&packageName=Acme/Tools&version=" + sha);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(jdbcClient.sql("SELECT count(*) FROM external_validation_verdicts WHERE ecosystem = 'skill'")
+                .query(Integer.class).single()).isZero();
+    }
 }

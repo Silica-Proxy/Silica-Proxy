@@ -23,8 +23,10 @@ import com.silicaproxy.model.dto.ClientIdentity;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
 import com.silicaproxy.properties.SilicaProxyProperties;
+import com.silicaproxy.properties.SkillsProperties;
 import com.silicaproxy.service.audit.AuditLogService;
 import com.silicaproxy.service.decision.SecurityService;
+import com.silicaproxy.service.interception.ArchiveInspector;
 import com.silicaproxy.service.interception.HttpsUpgradePolicy;
 import com.silicaproxy.service.interception.NpmPackumentIndex;
 import com.silicaproxy.service.interception.PackageIdentificationService;
@@ -50,10 +52,12 @@ import org.springframework.web.bind.annotation.RestController;
 import io.micrometer.core.annotation.Timed;
 import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.Collections;
@@ -82,6 +86,11 @@ public class ProxyController {
     private static final DecisionResult UNIDENTIFIED_TARBALL_VERDICT = DecisionResult.block(DecisionSource.UNIDENTIFIED_ARTIFACT,
             "npm tarball could not be identified from its URL or from a relayed packument (unidentified-tarball-action=BLOCK).");
 
+    private static final DecisionResult INSPECTION_SATURATED_VERDICT = DecisionResult.block(
+            DecisionSource.EXTERNAL_VALIDATION_UNAVAILABLE, "Too many archives are being inspected; retry later.");
+    private static final Set<String> PARTIAL_BODY_HEADERS = Set.of("range", "accept-encoding",
+            "if-range", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since");
+
     private final SecurityService securityService;
     private final AuditLogService auditLogService;
     private final ProxyStreamClient proxyStreamClient;
@@ -99,6 +108,8 @@ public class ProxyController {
     private final UpstreamThrottle upstreamThrottle;
     // Retry-After of the 429 answered while an external validation service has no verdict yet.
     private final int externalValidationRetryAfterSeconds;
+    // Looks for agent skills in GitHub archives (silicaproxy.skills).
+    private final ArchiveInspector archiveInspector;
 
     public ProxyController(
             SecurityService securityService,
@@ -113,7 +124,8 @@ public class ProxyController {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, ClientIdentityResolver.untrusting(),
                 UpstreamThrottle.standalone(),
-                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS);
+                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS,
+                new ArchiveInspector(SkillsProperties.disabled()));
     }
 
     @Autowired
@@ -129,10 +141,11 @@ public class ProxyController {
             ObjectMapper objectMapper,
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
-            SilicaProxyProperties properties) {
+            SilicaProxyProperties properties,
+            ArchiveInspector archiveInspector) {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, clientIdentityResolver,
-                upstreamThrottle, properties.externalValidation().retryAfterSeconds());
+                upstreamThrottle, properties.externalValidation().retryAfterSeconds(), archiveInspector);
     }
 
     ProxyController(
@@ -147,7 +160,8 @@ public class ProxyController {
             ObjectMapper objectMapper,
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
-            int externalValidationRetryAfterSeconds) {
+            int externalValidationRetryAfterSeconds,
+            ArchiveInspector archiveInspector) {
         this.securityService = securityService;
         this.auditLogService = auditLogService;
         this.proxyStreamClient = proxyStreamClient;
@@ -160,6 +174,7 @@ public class ProxyController {
         this.clientIdentityResolver = clientIdentityResolver;
         this.upstreamThrottle = upstreamThrottle;
         this.externalValidationRetryAfterSeconds = externalValidationRetryAfterSeconds;
+        this.archiveInspector = archiveInspector;
     }
 
     @GetMapping("/**")
@@ -215,9 +230,16 @@ public class ProxyController {
             return;
         }
 
-        DecisionResult decision = identification.outcome() == Outcome.BLOCK_UNIDENTIFIED_TARBALL
-                ? UNIDENTIFIED_TARBALL_VERDICT
-                : securityService.getDecision(packageName, version, ecosystem, fullUrl);
+        if (identification.outcome() == Outcome.INSPECT_ARCHIVE) {
+            forwardInspectingArchive(fullUrl, forwardUrl, headers, client, response, parsed, startTime);
+            return;
+        }
+
+        DecisionResult decision = switch (identification.outcome()) {
+            case BLOCK_UNIDENTIFIED_TARBALL -> UNIDENTIFIED_TARBALL_VERDICT;
+            case REPORT_AGENT_FILES -> securityService.getAgentFilesDecision(parsed, fullUrl);
+            default -> securityService.getDecision(packageName, version, ecosystem, fullUrl);
+        };
         if (applyDecision(decision, parsed, fullUrl, client, startTime, response)) {
             return;
         }
@@ -327,6 +349,60 @@ public class ProxyController {
         } catch (Exception e) {
             handleForwardFailure(e, forwardUrl, response);
         }
+    }
+
+    /**
+     * Relays a GitHub archive once its file names are known : unchanged when it holds no agent file,
+     * otherwise after the security decision on the repository. Nothing is relayed before.
+     */
+    private void forwardInspectingArchive(String fullUrl, String forwardUrl, HttpHeaders headers, ClientIdentity client,
+            HttpServletResponse response, ParsedPackage repository, long startTime) throws IOException {
+        try (ProxyStreamClient.StreamResponse streamResponse =
+                proxyStreamClient.streamContent(forwardUrl, wholeBodyHeaders(headers))) {
+            if (!streamResponse.status().is2xxSuccessful()) {
+                // Redirection, 404, 429... : no archive to inspect
+                relay(streamResponse, forwardUrl, response, false);
+                return;
+            }
+            Optional<ArchiveInspector.InspectedArchive> inspected = archiveInspector.inspect(streamResponse.body());
+            if (inspected.isEmpty()) {
+                applyDecision(INSPECTION_SATURATED_VERDICT, repository, fullUrl, client, startTime, response);
+                return;
+            }
+            try (ArchiveInspector.InspectedArchive archive = inspected.get()) {
+                ArchiveInspector.Finding finding = archive.finding();
+                if (finding.action() == ArchiveInspector.Action.RELAY) {
+                    recordBypass(ParsedPackage.unknown(ParsedPackage.UNKNOWN), forwardUrl);
+                } else {
+                    LOG.info("Agent files in the archive of {} at {} : {}",
+                            repository.packageName(), repository.version(), finding.detail());
+                    DecisionResult decision = finding.action() == ArchiveInspector.Action.REPORT
+                            ? securityService.getAgentFilesDecision(repository, finding.detail())
+                            : securityService.getDecision(repository.packageName(), repository.version(),
+                                    repository.ecosystem(), fullUrl);
+                    if (applyDecision(decision, repository, fullUrl, client, startTime, response)) {
+                        return;
+                    }
+                }
+                copyStatusAndHeaders(streamResponse, response);
+                try (InputStream content = archive.content()) {
+                    StreamUtils.copy(content, response.getOutputStream());
+                }
+            }
+        } catch (Exception e) {
+            handleForwardFailure(e, forwardUrl, response);
+        }
+    }
+
+    // A partial or compressed body cannot be inspected, and a 304 would hide it.
+    private static HttpHeaders wholeBodyHeaders(HttpHeaders headers) {
+        HttpHeaders whole = new HttpHeaders();
+        headers.forEach((name, values) -> {
+            if (!PARTIAL_BODY_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
+                whole.addAll(name, values);
+            }
+        });
+        return whole;
     }
 
     private void forwardRequest(String fullUrl, HttpHeaders headers, HttpServletResponse response,

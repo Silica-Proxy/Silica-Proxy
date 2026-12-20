@@ -25,6 +25,38 @@ rules:
     action: "block"
     reason: "Maintainer protestware - targeted destructive code (peacenotwar)"
 
+  # ===== Agent skill installers =====
+  # Skills are only installed from the internal marketplace, after a security review.
+  - package: "skills"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
+  - package: "add-skill"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
+  - package: "skillsio"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
+  - package: "git-skills-cli"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
+  - package: "clawhub"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
+  - package: "clawdhub"
+    version: "*"
+    action: "block"
+    reason: "Installs agent skills outside the approved channel (internal marketplace)"
+
   # ===== Allow list =====
   - package: "lodash"
     version: "*"

@@ -30,6 +30,7 @@ import com.silicaproxy.model.dto.Verdict;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
 import com.silicaproxy.service.interception.NpmPackumentIndex;
+import com.silicaproxy.service.interception.ParsedPackage;
 import com.silicaproxy.service.vulnerability.VulnerabilityApiClients;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -67,6 +68,7 @@ public class SecurityService {
     private final SecurityServiceMetrics metrics;
     private final NpmPackumentIndex npmPackumentIndex;
     private final UpstreamThrottleProperties upstreamThrottle;
+    private final SkillDecisionService skillDecisionService;
 
     public SecurityService(
             LocalDecisionEvaluator localDecisionEvaluator,
@@ -77,7 +79,8 @@ public class SecurityService {
             ExternalValidationService externalValidationService,
             SecurityServiceMetrics metrics,
             NpmPackumentIndex npmPackumentIndex,
-            UpstreamThrottleProperties upstreamThrottle) {
+            UpstreamThrottleProperties upstreamThrottle,
+            SkillDecisionService skillDecisionService) {
         this.localDecisionEvaluator = localDecisionEvaluator;
         this.registryClient = registryClient;
         this.apiClients = apiClients;
@@ -87,6 +90,7 @@ public class SecurityService {
         this.metrics = metrics;
         this.npmPackumentIndex = npmPackumentIndex;
         this.upstreamThrottle = upstreamThrottle;
+        this.skillDecisionService = skillDecisionService;
     }
 
     @Timed(value = "silicaproxy.service.security.getdecision",
@@ -94,15 +98,15 @@ public class SecurityService {
             percentiles = {0.5, 0.9, 0.95, 0.99})
     public DecisionResult getDecision(
             String packageName, String version, String ecosystem, String fullUrl) {
-        // 1. Severity threshold of the ecosystem
-        SeverityThreshold threshold = caches.severityPolicy().thresholdFor(ecosystem);
-
-        // 2. Priority local evaluation (UNION ALL query, then OSV ranges at the P2 rank)
-        Optional<DecisionResult> decisionOpt =
-                localDecisionEvaluator.evaluate(packageName, version, ecosystem, threshold);
-        metrics.recordLocalEvaluationMetric(decisionOpt.isPresent() ? Metrics.OUTCOME_HIT : Metrics.OUTCOME_MISS);
+        // 1-2. Severity threshold of the ecosystem, then priority local evaluation
+        Optional<DecisionResult> decisionOpt = evaluateLocally(packageName, version, ecosystem);
         if (decisionOpt.isPresent()) {
             return decisionOpt.get();
+        }
+
+        // A skill has no registry : the steps below would end in their fail-open verdict.
+        if (ParsedPackage.SKILL.equals(ecosystem)) {
+            return skillDecisionService.decide(packageName, version, fullUrl);
         }
 
         // 3. New Package / Missing from local database. One "now" for every quarantine check
@@ -150,6 +154,27 @@ public class SecurityService {
                 ? AllowCaching.externalValidationChain(cacheableUntil)
                 : AllowCaching.NONE;
         return runFallbackChain(packageName, version, ecosystem, allowCaching);
+    }
+
+    /**
+     * Decision on agent instructions or configuration files that are reported, not blocked : a
+     * company policy on the repository still applies, otherwise they are allowed and audited.
+     *
+     * @param files what was found, for the audit log
+     */
+    public DecisionResult getAgentFilesDecision(ParsedPackage repository, String files) {
+        return evaluateLocally(repository.packageName(), repository.version(), repository.ecosystem())
+                .filter(DecisionResult::isBlocked)
+                .orElseGet(() -> DecisionResult.allow(DecisionSource.AGENT_FILES_DETECTED,
+                        "Agent instructions or configuration relayed : " + files));
+    }
+
+    // UNION ALL query, then OSV ranges at the P2 rank
+    private Optional<DecisionResult> evaluateLocally(String packageName, String version, String ecosystem) {
+        SeverityThreshold threshold = caches.severityPolicy().thresholdFor(ecosystem);
+        Optional<DecisionResult> decision = localDecisionEvaluator.evaluate(packageName, version, ecosystem, threshold);
+        metrics.recordLocalEvaluationMetric(decision.isPresent() ? Metrics.OUTCOME_HIT : Metrics.OUTCOME_MISS);
+        return decision;
     }
 
     // How an ALLOW reached by the fallback chain is written to api_cache (a BLOCK is always

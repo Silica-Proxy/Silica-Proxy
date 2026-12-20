@@ -10,6 +10,9 @@ tries, in order:
 3. for npm, the packuments relayed earlier ([npm tarball identification](#npm-tarball-identification));
 4. the upstream response itself ([Identification from the upstream response](#identification-from-the-upstream-response)).
 
+With `silicaproxy.skills.enabled`, the GitHub and ClawHub downloads that carry an agent skill are
+recognized before all of these: see [Agent skills](skills.md).
+
 See [How it works](how-it-works.md) for the rest of the decision pipeline and [Configuration](configuration.md) for every property.
 
 ## How it works
