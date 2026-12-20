@@ -177,7 +177,7 @@
       "title": "Checksum Mismatch (1h)",
       "description": "Downloads identified from the upstream response digest whose body did not match the announced digest, in the last hour: the connection was cut. Should stay at 0 -- a non-zero value means a tampered or corrupted artifact upstream.",
       "type": "stat",
-      "gridPos": { "h": 4, "w": 9, "x": 0, "y": 5 },
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 5 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
@@ -195,7 +195,7 @@
       "title": "Quarantine Skipped -- Unresolved Publish Date (1h)",
       "description": "Packages ALLOWED in the last hour although their publish date could not be found, so the quarantine age check was skipped (silicaproxy.quarantine.fail-open=true). Should stay at 0. Unresolved dates that ended in a BLOCK are not counted here.",
       "type": "stat",
-      "gridPos": { "h": 4, "w": 9, "x": 9, "y": 5 },
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 5 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
@@ -206,6 +206,25 @@
       "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" },
       "targets": [
         { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(increase(silicaproxy_quarantine_publish_date_unresolved_total{job=\"silicaproxy\", instance=~\"$instance\", verdict=\"ALLOW\"}[1h])) or vector(0)", "legendFormat": "skipped (1h)" }
+      ]
+    },
+
+    {
+      "id": 16,
+      "title": "Enforcement Mode",
+      "description": "OBSERVE: packages that would be blocked are downloaded and only recorded as WOULD_BLOCK (silicaproxy.enforcement.mode). The proxy does not protect while it is on, known malware excepted.",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "ENFORCE" }, "1": { "text": "OBSERVE" } } }],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] }
+        }
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "textMode": "value" },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(silicaproxy_enforcement_observing{job=\"silicaproxy\", instance=~\"$instance\"})", "legendFormat": "mode" }
       ]
     },
 
@@ -350,13 +369,30 @@
       "title": "Block Evolution by Type",
       "description": "Rate of BLOCK decisions over time, broken down by source: COMPANY_POLICY, PUBLIC_VULN / PUBLIC_VULN_MALWARE / PUBLIC_VULN_ANOMALY (locally-synced OSV data), API_CACHE, REGISTRY_QUARANTINE / REGISTRY_DEPRECATION / REGISTRY_NOT_FOUND / REGISTRY_ERROR, EXTERNAL_VALIDATION / EXTERNAL_VALIDATION_PENDING / EXTERNAL_VALIDATION_UNAVAILABLE (external services ; the last two are temporary 429s while a fail-closed service has no verdict), UPSTREAM_THROTTLED, OSV_LIVE / DEPS_DEV / API_FALLBACK_ERROR (live fallback), or UNIDENTIFIED_ARTIFACT (package tarball whose name/version could not be identified).",
       "type": "timeseries",
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 35 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 35 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "stacking": { "mode": "normal" } } } },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sum by (source) (rate(silicaproxy_controller_decisions_total{job=\"silicaproxy\", instance=~\"$instance\", verdict=\"BLOCK\"}[5m]))",
+          "legendFormat": "{{source}}"
+        }
+      ]
+    },
+
+    {
+      "id": 27,
+      "title": "Would-Block Evolution by Type (observation mode)",
+      "description": "Rate of WOULD_BLOCK decisions over time, by source: downloads let through by silicaproxy.enforcement.mode=OBSERVE that ENFORCE would have blocked. Empty in ENFORCE mode.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 35 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "stacking": { "mode": "normal" } } } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (source) (rate(silicaproxy_controller_decisions_total{job=\"silicaproxy\", instance=~\"$instance\", verdict=\"WOULD_BLOCK\"}[5m]))",
           "legendFormat": "{{source}}"
         }
       ]

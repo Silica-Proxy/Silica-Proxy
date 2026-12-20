@@ -50,6 +50,7 @@ public class AdminAuditController {
 
     private static final int DEFAULT_PAGE = 50;
     private static final int MAX_TOP = 100;
+    private static final List<String> VERDICTS = List.of("ALLOW", "BLOCK", "RETRY", "WOULD_BLOCK", "WOULD_RETRY");
 
     private final AdminAuditDao dao;
 
@@ -69,8 +70,9 @@ public class AdminAuditController {
     /**
      * Decisions matching the filters, newest first. {@code before} pages backwards (value of the previous
      * page's {@code nextCursor}); {@code after} returns only the decisions newer than a cursor (live tail).
-     * {@code verdict} is ALLOW, BLOCK (definitive blocks) or RETRY (429 answers); {@code package} is a
-     * case-insensitive "contains", or an exact name when prefixed with {@code =}.
+     * {@code verdict} is ALLOW, BLOCK (definitive blocks), RETRY (429 answers), or WOULD_BLOCK / WOULD_RETRY
+     * (same, let through by the observation mode); {@code package} is a case-insensitive "contains", or an
+     * exact name when prefixed with {@code =}.
      */
     @RequiresApiKey(ApiKeyScope.AUDIT)
     @GetMapping("/decisions")
@@ -88,8 +90,8 @@ public class AdminAuditController {
                                   @RequestParam(required = false) @Nullable Integer limit) {
         AdminParams.Window window = AdminParams.window(from, to);
         String normalizedVerdict = AdminParams.blankToNull(verdict);
-        if (normalizedVerdict != null && !List.of("ALLOW", "BLOCK", "RETRY").contains(normalizedVerdict)) {
-            throw new IllegalArgumentException("'verdict' must be ALLOW, BLOCK or RETRY");
+        if (normalizedVerdict != null && !VERDICTS.contains(normalizedVerdict)) {
+            throw new IllegalArgumentException("'verdict' must be one of " + String.join(", ", VERDICTS));
         }
         AuditFilter filter = new AuditFilter(window.from(), window.to(), normalizedVerdict, AdminParams.blankToNull(source),
                 AdminParams.ecosystem(ecosystem), AdminParams.blankToNull(packageName), AdminParams.blankToNull(version),
@@ -115,15 +117,19 @@ public class AdminAuditController {
     }
 
     /**
-     * Aggregates over a window : totals, time series, blocks by decision step, top blocked packages and clients.
+     * Aggregates over a window : totals, time series, blocks by decision step, top blocked packages and clients,
+     * and what the observation mode let through (would-block by step, top packages).
      */
     public record Summary(Instant from, Instant to, Totals totals, List<Bucket> series, List<Count> blocksBySource,
-                          List<Count> topPackages, List<Count> topClients) {
+                          List<Count> topPackages, List<Count> topClients,
+                          List<Count> wouldBlocksBySource, List<Count> topWouldBlockPackages) {
         public Summary {
             series = List.copyOf(series);
             blocksBySource = List.copyOf(blocksBySource);
             topPackages = List.copyOf(topPackages);
             topClients = List.copyOf(topClients);
+            wouldBlocksBySource = List.copyOf(wouldBlocksBySource);
+            topWouldBlockPackages = List.copyOf(topWouldBlockPackages);
         }
     }
 
@@ -147,7 +153,9 @@ public class AdminAuditController {
                 dao.timeSeries(window.from(), window.to(), eco, bucket),
                 dao.blocksBySource(window.from(), window.to(), eco),
                 dao.topBlockedPackages(window.from(), window.to(), eco, top),
-                dao.topBlockedClients(window.from(), window.to(), eco, top));
+                dao.topBlockedClients(window.from(), window.to(), eco, top),
+                dao.wouldBlocksBySource(window.from(), window.to(), eco),
+                dao.topWouldBlockPackages(window.from(), window.to(), eco, top));
     }
 
     /**

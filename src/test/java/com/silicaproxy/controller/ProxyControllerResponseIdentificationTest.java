@@ -28,6 +28,7 @@ import com.silicaproxy.model.dto.HashType;
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties.UnidentifiedTarballAction;
 import com.silicaproxy.service.audit.AuditLogService;
+import com.silicaproxy.service.decision.EnforcementService;
 import com.silicaproxy.service.decision.SecurityService;
 import com.silicaproxy.service.interception.ChecksumVerifyingRelay.ChecksumMismatchException;
 import com.silicaproxy.service.interception.ExpectedDigest;
@@ -210,6 +211,65 @@ class ProxyControllerResponseIdentificationTest {
         verify(auditLogService).logAudit(anyString(), anyString(), anyString(), eq("UPSTREAM_THROTTLED"),
                 eq("BLOCK"), anyString(), anyInt(), eq(URL), any(ClientIdentity.class));
         verify(securityService, never()).getDecision(anyString(), anyString(), anyString(), anyString());
+    }
+
+    private ProxyController observingController() {
+        EnforcementService observing = mock(EnforcementService.class);
+        when(observing.apply(any(), any())).thenAnswer(call -> {
+            DecisionResult decision = call.getArgument(0);
+            return decision.isBlocked() ? decision.observed() : decision;
+        });
+        return new ProxyController(securityService, auditLogService, proxyStreamClient, packageIdentification,
+                mock(NpmPackumentIndex.class), HttpsUpgradePolicy.upgradeAll(), responseIdentification,
+                new ProxyControllerMetrics(meterRegistry), new JsonMapper(),
+                com.silicaproxy.service.interception.ClientIdentityResolver.untrusting(),
+                com.silicaproxy.dao.client.UpstreamThrottle.standalone(), 30, observing);
+    }
+
+    @Test
+    void shouldRelayBlockedPackageInObservationMode() throws Exception {
+        byte[] body = body(1000);
+        upstreamServes(body, sha1Of(body));
+        decision(Verdict.BLOCK);
+
+        MockMvcBuilders.standaloneSetup(observingController()).build().perform(get(URL))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(body));
+
+        verify(auditLogService).logAudit(eq("org.example:lib"), eq("1.0.0"), eq("maven"), eq("COMPANY_POLICY"),
+                eq("WOULD_BLOCK"), anyString(), anyInt(), eq(URL), any(ClientIdentity.class));
+    }
+
+    @Test
+    void shouldRelayInObservationModeWhenDepsDevIsRateLimiting() throws Exception {
+        byte[] body = body(1000);
+        // Fails once closed, as a real connection does : the body must be relayed before that.
+        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        ByteArrayInputStream upstream = new ByteArrayInputStream(body) {
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (closed.get()) {
+                    throw new IllegalStateException("closed");
+                }
+                return super.read(b, off, len);
+            }
+        };
+        when(proxyStreamClient.streamContent(eq(FORWARD_URL), any(HttpHeaders.class)))
+                .thenReturn(new ProxyStreamClient.StreamResponse(HttpStatus.OK, new HttpHeaders(), upstream));
+        when(responseIdentification.identify(any(), any()))
+                .thenThrow(new ResponseIdentificationService.ThrottledException("deps.dev is rate-limiting the proxy"));
+
+        MockMvcBuilders.standaloneSetup(observingController()).build().perform(get(URL))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(body));
+
+        verify(auditLogService).logAudit(anyString(), anyString(), anyString(), eq("UPSTREAM_THROTTLED"),
+                eq("WOULD_BLOCK"), anyString(), anyInt(), eq(URL), any(ClientIdentity.class));
     }
 
     @Test

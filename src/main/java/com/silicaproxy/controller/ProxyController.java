@@ -22,8 +22,10 @@ import com.silicaproxy.dao.client.UpstreamThrottle;
 import com.silicaproxy.model.dto.ClientIdentity;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
+import com.silicaproxy.model.dto.Verdict;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.service.audit.AuditLogService;
+import com.silicaproxy.service.decision.EnforcementService;
 import com.silicaproxy.service.decision.SecurityService;
 import com.silicaproxy.service.interception.HttpsUpgradePolicy;
 import com.silicaproxy.service.interception.NpmPackumentIndex;
@@ -99,6 +101,8 @@ public class ProxyController {
     private final UpstreamThrottle upstreamThrottle;
     // Retry-After of the 429 answered while an external validation service has no verdict yet.
     private final int externalValidationRetryAfterSeconds;
+    // Applies the blocks, or only records them (observation mode).
+    private final EnforcementService enforcement;
 
     public ProxyController(
             SecurityService securityService,
@@ -113,7 +117,7 @@ public class ProxyController {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, ClientIdentityResolver.untrusting(),
                 UpstreamThrottle.standalone(),
-                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS);
+                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS, EnforcementService.enforcing());
     }
 
     @Autowired
@@ -129,10 +133,11 @@ public class ProxyController {
             ObjectMapper objectMapper,
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
-            SilicaProxyProperties properties) {
+            SilicaProxyProperties properties,
+            EnforcementService enforcement) {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, clientIdentityResolver,
-                upstreamThrottle, properties.externalValidation().retryAfterSeconds());
+                upstreamThrottle, properties.externalValidation().retryAfterSeconds(), enforcement);
     }
 
     ProxyController(
@@ -147,7 +152,8 @@ public class ProxyController {
             ObjectMapper objectMapper,
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
-            int externalValidationRetryAfterSeconds) {
+            int externalValidationRetryAfterSeconds,
+            EnforcementService enforcement) {
         this.securityService = securityService;
         this.auditLogService = auditLogService;
         this.proxyStreamClient = proxyStreamClient;
@@ -160,6 +166,7 @@ public class ProxyController {
         this.clientIdentityResolver = clientIdentityResolver;
         this.upstreamThrottle = upstreamThrottle;
         this.externalValidationRetryAfterSeconds = externalValidationRetryAfterSeconds;
+        this.enforcement = enforcement;
     }
 
     @GetMapping("/**")
@@ -243,14 +250,16 @@ public class ProxyController {
     /**
      * Records, audits and, when blocked, answers the 403 (or the 429 of a temporary block :
      * {@code UPSTREAM_THROTTLED}, {@code EXTERNAL_VALIDATION_PENDING/UNAVAILABLE}) for a decision on {@code pkg}.
+     * In observation mode, a block is recorded as {@code WOULD_BLOCK} and the request goes on.
      *
      * @return whether the request was blocked (the response is then already written)
      */
-    private boolean applyDecision(DecisionResult decision, ParsedPackage pkg, String fullUrl, ClientIdentity client,
+    private boolean applyDecision(DecisionResult evaluated, ParsedPackage pkg, String fullUrl, ClientIdentity client,
             long startTime, HttpServletResponse response) throws IOException {
         String packageName = pkg.packageName();
         String version = pkg.version();
         String ecosystem = pkg.ecosystem();
+        DecisionResult decision = enforcement.apply(evaluated, pkg);
         long executionTimeMs = System.currentTimeMillis() - startTime;
         metrics.recordDecision(decision, ecosystem, executionTimeMs);
 
@@ -277,6 +286,10 @@ public class ProxyController {
             sendProblemDetail(response, packageName, version, ecosystem, decision);
             return true;
         }
+        if (decision.result() == Verdict.WOULD_BLOCK) {
+            LOG.warn("Request WOULD BE BLOCKED (observation mode) for {}/{} (ecosystem={}, step={}) : {}",
+                    packageName, version, ecosystem, decision.sourceType(), decision.reason());
+        }
         return false;
     }
 
@@ -291,7 +304,19 @@ public class ProxyController {
             HttpServletResponse response, Identification identification, long startTime) throws IOException {
         String ecosystem = identification.pkg().ecosystem();
         try (ProxyStreamClient.StreamResponse streamResponse = proxyStreamClient.streamContent(forwardUrl, headers)) {
-            Optional<ResponseIdentification> found = responseIdentification.identify(streamResponse.status(), streamResponse.headers());
+            Optional<ResponseIdentification> found;
+            try {
+                found = responseIdentification.identify(streamResponse.status(), streamResponse.headers());
+            } catch (ThrottledException e) {
+                // deps.dev could not identify the file because it is rate-limiting the proxy (on-throttle
+                // FAIL_CLOSED) : blocked like any decision, the upstream body is dropped unread. Relayed
+                // unchecked in observation mode, hence decided while the upstream response is still open.
+                if (!applyDecision(DecisionResult.block(DecisionSource.UPSTREAM_THROTTLED, e.getMessage()),
+                        identification.pkg(), fullUrl, client, startTime, response)) {
+                    relay(streamResponse, forwardUrl, response, identification.learnPackument());
+                }
+                return;
+            }
             if (found.isEmpty()) {
                 recordBypass(identification.pkg(), forwardUrl);
                 relay(streamResponse, forwardUrl, response, identification.learnPackument());
@@ -306,11 +331,6 @@ public class ProxyController {
             }
             copyStatusAndHeaders(streamResponse, response);
             ChecksumVerifyingRelay.relay(streamResponse.body(), response.getOutputStream(), found.get().digest());
-        } catch (ThrottledException e) {
-            // deps.dev could not identify the file because it is rate-limiting the proxy (on-throttle
-            // FAIL_CLOSED) : blocked like any decision, the upstream body is dropped unread.
-            applyDecision(DecisionResult.block(DecisionSource.UPSTREAM_THROTTLED, e.getMessage()),
-                    identification.pkg(), fullUrl, client, startTime, response);
         } catch (ChecksumMismatchException e) {
             LOG.error("Upstream body digest does not match the announced one, download aborted for {} : {}",
                     forwardUrl, e.getMessage());

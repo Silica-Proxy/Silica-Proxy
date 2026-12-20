@@ -21,7 +21,9 @@ package com.silicaproxy.model.dto;
  */
 public enum Verdict {
     ALLOW,
-    BLOCK;
+    BLOCK,
+    /** Blocking decision that was not applied (observation mode) : the download went through. */
+    WOULD_BLOCK;
 
     public boolean isBlocking() {
         return this == BLOCK;

@@ -27,12 +27,23 @@ public final class DecisionSources {
     public static final List<String> RETRY_LATER = List.of(
             "EXTERNAL_VALIDATION_PENDING", "EXTERNAL_VALIDATION_UNAVAILABLE", "UPSTREAM_THROTTLED");
 
-    /**
-     * SQL condition (no parameter) that is true for a 429 decision.
-     */
-    public static final String SQL_RETRY_LATER =
+    private static final String SQL_RETRY_SOURCE =
             "decision_source IN ('EXTERNAL_VALIDATION_PENDING', 'EXTERNAL_VALIDATION_UNAVAILABLE', 'UPSTREAM_THROTTLED')";
 
+    /**
+     * SQL conditions (no parameter). A decision that was only observed (verdict WOULD_BLOCK, observation
+     * mode) was not answered 429 nor 403 : it never counts as RETRY_LATER or BLOCKED.
+     */
+    public static final String SQL_RETRY_LATER = "(verdict = 'BLOCK' AND " + SQL_RETRY_SOURCE + ")";
+    public static final String SQL_BLOCKED = "(verdict = 'BLOCK' AND NOT " + SQL_RETRY_SOURCE + ")";
+    public static final String SQL_WOULD_RETRY = "(verdict = 'WOULD_BLOCK' AND " + SQL_RETRY_SOURCE + ")";
+    public static final String SQL_WOULD_BLOCK = "(verdict = 'WOULD_BLOCK' AND NOT " + SQL_RETRY_SOURCE + ")";
+
     private DecisionSources() {
+    }
+
+    /** Whether a decision was answered 429. */
+    static boolean retryLater(String verdict, String decisionSource) {
+        return "BLOCK".equals(verdict) && RETRY_LATER.contains(decisionSource);
     }
 }
