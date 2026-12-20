@@ -259,7 +259,7 @@ public class ProxyController {
         String packageName = pkg.packageName();
         String version = pkg.version();
         String ecosystem = pkg.ecosystem();
-        DecisionResult decision = enforcement.apply(evaluated, pkg);
+        DecisionResult decision = enforcement.apply(evaluated);
         long executionTimeMs = System.currentTimeMillis() - startTime;
         metrics.recordDecision(decision, ecosystem, executionTimeMs);
 

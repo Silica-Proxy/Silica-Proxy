@@ -25,17 +25,8 @@ import org.jspecify.annotations.Nullable;
 public record DecisionResult(
     DecisionSource sourceType,
     Verdict result,
-    @Nullable String reason,
-    // The block comes from a known malware advisory : still applied in observation mode.
-    boolean malware
+    @Nullable String reason
 ) {
-
-    /** Prefix of the OSV / OpenSSF ids of malicious packages. */
-    public static final String MALWARE_ID_PREFIX = "MAL-";
-
-    public DecisionResult(DecisionSource sourceType, Verdict result, @Nullable String reason) {
-        this(sourceType, result, reason, false);
-    }
 
     public static DecisionResult allow(DecisionSource source, String reason) {
         return new DecisionResult(source, Verdict.ALLOW, reason);
@@ -45,13 +36,9 @@ public record DecisionResult(
         return new DecisionResult(source, Verdict.BLOCK, reason);
     }
 
-    public static DecisionResult blockMalware(DecisionSource source, @Nullable String reason) {
-        return new DecisionResult(source, Verdict.BLOCK, reason, true);
-    }
-
     /** The same decision, recorded without being applied. */
     public DecisionResult observed() {
-        return new DecisionResult(sourceType, Verdict.WOULD_BLOCK, reason, malware);
+        return new DecisionResult(sourceType, Verdict.WOULD_BLOCK, reason);
     }
 
     public boolean isBlocked() {

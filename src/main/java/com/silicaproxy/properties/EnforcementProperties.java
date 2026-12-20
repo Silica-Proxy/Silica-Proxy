@@ -30,14 +30,12 @@ import org.springframework.validation.annotation.Validated;
 @NullMarked
 public record EnforcementProperties(
     // ENFORCE : a blocking decision is answered 403/429. OBSERVE : the download goes through and the
-    // decision is audited as WOULD_BLOCK.
-    @DefaultValue("ENFORCE") Mode mode,
-    // OBSERVE only : known malware (MAL- advisory or OpenSSF source) is still blocked.
-    @DefaultValue("true") boolean blockMalware
+    // decision is audited as WOULD_BLOCK, whatever its reason (known malware included).
+    @DefaultValue("ENFORCE") Mode mode
 ) {
 
     public static EnforcementProperties defaults() {
-        return new EnforcementProperties(Mode.ENFORCE, true);
+        return new EnforcementProperties(Mode.ENFORCE);
     }
 
     public boolean observing() {

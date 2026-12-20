@@ -19,7 +19,6 @@ package com.silicaproxy.service.decision;
 
 import com.silicaproxy.model.dto.AdvisoryFinding;
 import com.silicaproxy.model.dto.ApiCheckResult;
-import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.SeverityThreshold;
 import com.silicaproxy.model.entity.SeverityMapping;
 import com.silicaproxy.properties.SilicaProxyProperties;
@@ -86,12 +85,6 @@ public class SeverityPolicy {
         for (List<AdvisoryFinding> group : groupByRelatedIds(result.findings())) {
             if (groupBlocks(group, threshold)) {
                 group.forEach(finding -> blockingIds.add(finding.id()));
-                // A malware may only be known as such through an alias : its MAL- id is kept, it is
-                // what identifies a malware block later on (decision, api_cache).
-                group.stream().flatMap(finding -> finding.relatedIds().stream())
-                        .filter(id -> id.startsWith(DecisionResult.MALWARE_ID_PREFIX) && !blockingIds.contains(id))
-                        .distinct()
-                        .forEach(blockingIds::add);
             }
         }
         return new ApiCheckResult(!blockingIds.isEmpty(), result.vulnerabilitiesCount(), result.httpStatus(),

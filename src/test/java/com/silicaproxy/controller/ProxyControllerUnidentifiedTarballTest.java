@@ -17,6 +17,10 @@
 
 package com.silicaproxy.controller;
 
+import com.silicaproxy.service.interception.ClientIdentityResolver;
+import com.silicaproxy.service.decision.EnforcementService;
+import com.silicaproxy.model.dto.DecisionResult;
+import com.silicaproxy.dao.client.UpstreamThrottle;
 import com.silicaproxy.service.interception.ResponseIdentificationService;
 import com.silicaproxy.service.interception.HttpsUpgradePolicy;
 import com.silicaproxy.dao.client.ProxyStreamClient;
@@ -68,12 +72,17 @@ class ProxyControllerUnidentifiedTarballTest {
     private final UrlParserService urlParserService = mock(UrlParserService.class);
 
     private MockMvc mockMvc(UnidentifiedTarballAction action) throws Exception {
+        return mockMvc(action, EnforcementService.enforcing());
+    }
+
+    private MockMvc mockMvc(UnidentifiedTarballAction action, EnforcementService enforcement) throws Exception {
         NpmPackumentIndexProperties properties = new NpmPackumentIndexProperties(true, 1000, 60, 1024 * 1024, action, 128L * 1024 * 1024, 16);
         NpmPackumentIndex index = new NpmPackumentIndex(new JsonMapper(), properties, mock(NpmTarballIndexDao.class));
         ProxyController controller = new ProxyController(securityService, auditLogService, proxyStreamClient,
                 new PackageIdentificationService(urlParserService, index, properties), index,
                 HttpsUpgradePolicy.upgradeAll(), mock(ResponseIdentificationService.class),
-                new ProxyControllerMetrics(new SimpleMeterRegistry()), new JsonMapper());
+                new ProxyControllerMetrics(new SimpleMeterRegistry()), new JsonMapper(),
+                ClientIdentityResolver.untrusting(), UpstreamThrottle.standalone(), 30, enforcement);
         when(urlParserService.parseUrl(anyString())).thenReturn(new ParsedPackage("unknown", "unknown", "unknown"));
         when(urlParserService.detectNpmMetadata(anyString(), any(HttpHeaders.class)))
                 .thenReturn(Optional.of(new ParsedPackage("unknown", "unknown", "npm")));
@@ -93,6 +102,18 @@ class ProxyControllerUnidentifiedTarballTest {
         verify(securityService, never()).getDecision(anyString(), anyString(), anyString(), anyString());
         verify(auditLogService).logAudit(anyString(), anyString(), eq("npm"), eq("UNIDENTIFIED_ARTIFACT"),
                 eq("BLOCK"), anyString(), anyInt(), anyString(), any(ClientIdentity.class));
+    }
+
+    @Test
+    void shouldRelayUnidentifiedNpmTarballInObservationMode() throws Exception {
+        EnforcementService observing = mock(EnforcementService.class);
+        when(observing.apply(any())).thenAnswer(call -> call.<DecisionResult>getArgument(0).observed());
+
+        mockMvc(UnidentifiedTarballAction.BLOCK, observing).perform(get(TARBALL_URL).header("User-Agent", "npm/10.5.0"))
+                .andExpect(status().isOk());
+
+        verify(auditLogService).logAudit(anyString(), anyString(), eq("npm"), eq("UNIDENTIFIED_ARTIFACT"),
+                eq("WOULD_BLOCK"), anyString(), anyInt(), anyString(), any(ClientIdentity.class));
     }
 
     @Test

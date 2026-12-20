@@ -215,7 +215,7 @@ class ProxyControllerResponseIdentificationTest {
 
     private ProxyController observingController() {
         EnforcementService observing = mock(EnforcementService.class);
-        when(observing.apply(any(), any())).thenAnswer(call -> {
+        when(observing.apply(any())).thenAnswer(call -> {
             DecisionResult decision = call.getArgument(0);
             return decision.isBlocked() ? decision.observed() : decision;
         });

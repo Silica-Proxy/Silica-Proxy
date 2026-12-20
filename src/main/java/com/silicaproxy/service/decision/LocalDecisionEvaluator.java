@@ -64,14 +64,6 @@ public class LocalDecisionEvaluator {
         return rangeDecision.isPresent() ? rangeDecision : sqlDecision;
     }
 
-    /** Known malware of the local database only, ignoring company policies, CVEs and {@code api_cache}. */
-    public Optional<DecisionResult> findMalware(String packageName, String version, String ecosystem) {
-        // disabled() : no CVSS limit, only malware candidates are returned.
-        return decisionDao.findMalwareSummary(packageName, version, ecosystem)
-                .map(summary -> DecisionResult.blockMalware(DecisionSource.PUBLIC_VULN_MALWARE, summary))
-                .or(() -> matchRanges(packageName, version, ecosystem, SeverityThreshold.disabled()));
-    }
-
     // Builds the same DecisionResult the PRIORITY 2 SQL branch of DecisionDao.evaluateDecision()
     // would have produced for an enumerated version.
     private Optional<DecisionResult> matchRanges(String packageName, String version, String ecosystem,
@@ -86,11 +78,9 @@ public class LocalDecisionEvaluator {
                 continue;
             }
             if (OsvRangeEvaluator.isAffected(ecosystem, version, ranges)) {
-                boolean malware = candidate.id().startsWith(DecisionResult.MALWARE_ID_PREFIX)
-                        || "OPENSSF".equals(candidate.source());
-                return Optional.of(malware
-                        ? DecisionResult.blockMalware(DecisionSource.PUBLIC_VULN_MALWARE, candidate.summary())
-                        : DecisionResult.block(DecisionSource.PUBLIC_VULN, candidate.summary()));
+                DecisionSource source = candidate.id().startsWith("MAL-") || "OPENSSF".equals(candidate.source())
+                        ? DecisionSource.PUBLIC_VULN_MALWARE : DecisionSource.PUBLIC_VULN;
+                return Optional.of(DecisionResult.block(source, candidate.summary()));
             }
         }
         return Optional.empty();
