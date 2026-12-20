@@ -158,6 +158,10 @@ When multiple services are configured:
 
 Each service can be configured with `blocking: false` to make it **informational only**: the verdict is still stored in the DB and appears in audit logs, but never blocks a package. Useful for trialling a new scanner in shadow mode before enforcing it.
 
+## Ecosystems (`ecosystems`)
+
+A service is called for npm, PyPI and Maven packages by default. `ecosystems` restricts it, or adds [agent skills](skills.md): `ecosystems: [skill]`. A service that validates skills must be `blocking: true`, and its `fail-open` does not apply to them.
+
 ## Upstream HEAD check (`head-check`)
 
 Behind a virtual repository (for example a Nexus group that asks Maven Central first, then the Gradle Plugin Portal), the client's request can reach the proxy for an artifact that only one of the upstreams holds. If the scanner is called with that URL, it fetches a file that does not exist there and the package stays PENDING.

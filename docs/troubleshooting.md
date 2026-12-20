@@ -43,6 +43,7 @@ external scan is still running or unavailable (`EXTERNAL_VALIDATION_PENDING`,
 | `REGISTRY_DEPRECATION` | the deprecation / yank message in `detail` | use another version |
 | `REGISTRY_ERROR`, `REGISTRY_NOT_FOUND`, `API_FALLBACK_ERROR` | registry or OSV/deps.dev reachability, from SilicaProxy | none needed once the upstream answers again: these verdicts are never cached |
 | `EXTERNAL_VALIDATION` | the service named in `detail` | see the service's own report (the verdict is permanent, see below) |
+| `SKILL_UNPINNED`, `SKILL_NOT_VETTED` | the repository and version in `detail` | have the skill reviewed, then allow its commit in `skills.yaml` (see [Agent skills](skills.md)) |
 | `UNIDENTIFIED_ARTIFACT` | the download URL: npm tarball neither recognized from its URL nor from a packument relayed earlier | see [npm tarball identification](package-identification.md#npm-tarball-identification) |
 
 ### 3. Ask SilicaProxy

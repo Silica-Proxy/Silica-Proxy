@@ -53,6 +53,9 @@ dependencies {
 	// Maven version ordering (ComparableVersion) for OSV ECOSYSTEM ranges
 	implementation 'org.apache.maven:maven-artifact:3.10.2'
 	
+	// File names of GitHub tar.gz archives (agent skills)
+	implementation 'org.apache.commons:commons-compress:1.28.0'
+
 	// Git & YAML parsing for external advisories
 	implementation 'org.eclipse.jgit:org.eclipse.jgit:8.0.0.202612020050-r'
 	implementation 'tools.jackson.dataformat:jackson-dataformat-yaml'

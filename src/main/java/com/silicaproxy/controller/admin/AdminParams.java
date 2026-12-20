@@ -33,7 +33,7 @@ final class AdminParams {
     static final Duration DEFAULT_WINDOW = Duration.ofHours(24);
     static final Duration MAX_WINDOW = Duration.ofDays(92);
     static final int MAX_LIMIT = 1000;
-    private static final List<String> ECOSYSTEMS = List.of("npm", "pypi", "maven");
+    private static final List<String> ECOSYSTEMS = List.of("npm", "pypi", "maven", "skill");
 
     private AdminParams() {
     }
@@ -83,7 +83,7 @@ final class AdminParams {
         }
         String lower = value.strip().toLowerCase(Locale.ROOT);
         if (!ECOSYSTEMS.contains(lower)) {
-            throw new IllegalArgumentException("Unsupported ecosystem '" + value + "' (npm, pypi, maven)");
+            throw new IllegalArgumentException("Unsupported ecosystem '" + value + "' (npm, pypi, maven, skill)");
         }
         return lower;
     }

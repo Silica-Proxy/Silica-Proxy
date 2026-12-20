@@ -32,12 +32,15 @@ public record ParsedPackage(String packageName, String version, String ecosystem
     public static final String NPM = "npm";
     public static final String PYPI = "pypi";
     public static final String MAVEN = "maven";
+    /** Agent skill hosted on GitHub : {@code owner/repo} at a Git ref. */
+    public static final String SKILL = "skill";
 
     // A PyPI name is normalized (PEP 503) whatever the layer that identified it (URL, client
-    // hints, upstream digest), so that it matches OSV advisories and GitOps rules.
+    // hints, upstream digest), so that it matches OSV advisories and GitOps rules. A skill name is
+    // lower-cased for the same reason.
     public ParsedPackage {
-        if (PYPI.equals(ecosystem) && !UNKNOWN.equals(packageName)) {
-            packageName = PypiNames.normalize(packageName);
+        if (!UNKNOWN.equals(packageName)) {
+            packageName = PackageNames.normalize(ecosystem, packageName);
         }
     }
 

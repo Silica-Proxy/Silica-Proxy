@@ -286,6 +286,24 @@ silicaproxy:
   response-identification:
     enabled: true
 
+  # 8c bis. Agent skills downloaded from GitHub (raw files, contents API, repository archives) or
+  # ClawHub, ecosystem "skill", package owner/repo, version = Git ref. Blocked unless a rule of skills.yaml
+  # allows them or every external validation service with `ecosystems: [skill]` does. See docs/skills.md.
+  skills:
+    enabled: ${SILICAPROXY_SKILLS_ENABLED:false}
+    # CLAUDE.md, AGENTS.md, .mcp.json, .claude/... : REPORT = relayed and audited
+    # (AGENT_FILES_DETECTED) ; BLOCK = same rules as a skill
+    agent-files-action: ${SILICAPROXY_SKILLS_AGENT_FILES_ACTION:REPORT}
+    # Archives are written to the temporary directory and their file names listed before relaying
+    archive-inspection:
+      enabled: true
+      # Largest archive inspected (100 MiB) ; beyond, it is treated as a skill
+      max-bytes: 104857600
+      # Same, for the decompressed content of a tar.gz (1 GiB)
+      max-decoded-bytes: 1073741824
+      # Archives on disk at once : disk usage is bounded by max-concurrent x max-bytes
+      max-concurrent: 8
+
   # 8d. Upstream rate limiting (HTTP 429 from a registry, OSV or deps.dev). The host is left
   # alone until its Retry-After (or a backoff doubled on each new 429), always within
   # [min, max] : relayed requests get a 429 with the remaining Retry-After, publish-date and
@@ -353,6 +371,8 @@ silicaproxy:
     #     head-check: false                  # true = HEAD on the requested URL before calling the service
     #     head-check-timeout-seconds: 5      # timeout of that HEAD
     #     head-check-cache-ttl-minutes: 10   # how long the HEAD outcome (found / not found) is cached
+    #     ecosystems: [npm, pypi, maven]     # ecosystems this service validates ; add "skill" for a
+    #                                        # skill scanner (blocking: true required)
     #   A 404 on the HEAD skips the service for this request (no call, no verdict, no PENDING row).
     #   The outcome is cached in PostgreSQL (upstream_head_cache), shared across instances.
 

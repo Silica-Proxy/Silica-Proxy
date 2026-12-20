@@ -19,9 +19,12 @@ package com.silicaproxy.service.interception;
 
 import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.NpmPackumentIndexProperties.UnidentifiedTarballAction;
+import com.silicaproxy.properties.SkillsProperties;
+import com.silicaproxy.properties.SkillsProperties.AgentFilesAction;
 import org.jspecify.annotations.NullMarked;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Service;
 
@@ -44,6 +47,9 @@ import java.util.Optional;
  * the parser does not know (npm.jsr.io, Artifactory prefixes…) but that a relayed packument
  * declared in {@code dist.tarball}.
  *
+ * <p>When {@code silicaproxy.skills.enabled}, the GitHub URLs that carry an agent skill are
+ * recognised first, by {@link SkillUrlParser}.
+ *
  * <p>A request left unidentified bypasses the security check, except an npm {@code .tgz} tarball
  * when {@code npm-packument-index.unidentified-tarball-action=BLOCK}.
  */
@@ -56,6 +62,7 @@ public class PackageIdentificationService {
     private final UrlParserService urlParserService;
     private final NpmPackumentIndex npmPackumentIndex;
     private final boolean blockUnidentifiedTarballs;
+    private final SkillsProperties skills;
 
     /** What the proxy must do with the request. */
     public enum Outcome {
@@ -63,6 +70,10 @@ public class PackageIdentificationService {
         EVALUATE,
         /** npm tarball identified neither by its URL nor by a relayed packument, and policy says BLOCK. */
         BLOCK_UNIDENTIFIED_TARBALL,
+        /** Agent instructions or configuration : relay, but record it in the audit log. */
+        REPORT_AGENT_FILES,
+        /** GitHub archive : only the names of its files tell whether it holds a skill. */
+        INSPECT_ARCHIVE,
         /** Not a package version (metadata, index, unknown resource) : relay without a security check. */
         BYPASS
     }
@@ -76,10 +87,32 @@ public class PackageIdentificationService {
 
     public PackageIdentificationService(UrlParserService urlParserService, NpmPackumentIndex npmPackumentIndex,
             NpmPackumentIndexProperties npmPackumentIndexProperties) {
+        this(urlParserService, npmPackumentIndex, npmPackumentIndexProperties, SkillsProperties.disabled());
+    }
+
+    @Autowired
+    public PackageIdentificationService(UrlParserService urlParserService, NpmPackumentIndex npmPackumentIndex,
+            NpmPackumentIndexProperties npmPackumentIndexProperties, SkillsProperties skills) {
+        this.skills = skills;
         this.urlParserService = urlParserService;
         this.npmPackumentIndex = npmPackumentIndex;
         this.blockUnidentifiedTarballs =
                 npmPackumentIndexProperties.unidentifiedTarballAction() == UnidentifiedTarballAction.BLOCK;
+    }
+
+    // Before any other layer : a skill URL must not pass for a package through its path.
+    private Optional<Identification> identifySkill(String fullUrl) {
+        return SkillUrlParser.parse(fullUrl).flatMap(request -> {
+            Outcome outcome = switch (request.type()) {
+                case SKILL -> Outcome.EVALUATE;
+                case INSTRUCTIONS -> skills.agentFilesAction() == AgentFilesAction.BLOCK
+                        ? Outcome.EVALUATE : Outcome.REPORT_AGENT_FILES;
+                case ARCHIVE -> skills.archiveInspection().enabled() ? Outcome.INSPECT_ARCHIVE : Outcome.BYPASS;
+            };
+            return outcome == Outcome.BYPASS
+                    ? Optional.empty()
+                    : Optional.of(new Identification(request.pkg(), outcome, false));
+        });
     }
 
     /**
@@ -89,6 +122,10 @@ public class PackageIdentificationService {
      * @param headers    client request headers, read by the npm metadata detector
      */
     public Identification identify(String fullUrl, String forwardUrl, HttpHeaders headers) {
+        Optional<Identification> skill = skills.enabled() ? identifySkill(fullUrl) : Optional.empty();
+        if (skill.isPresent()) {
+            return skill.get();
+        }
         ParsedPackage fromUrl = urlParserService.parseUrl(fullUrl);
         ParsedPackage parsed = Optional.of(fromUrl).filter(ParsedPackage::hasEcosystem)
                 .or(() -> urlParserService.detectNpmMetadata(fullUrl, headers))

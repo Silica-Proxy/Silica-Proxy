@@ -1,6 +1,6 @@
 # Company policies (GitOps)
 
-One YAML file per ecosystem, at the root of the GitOps repository (`npm.yaml`, `pypi.yaml`, `maven.yaml`; `.yml` is also accepted):
+One YAML file per ecosystem, at the root of the GitOps repository (`npm.yaml`, `pypi.yaml`, `maven.yaml`, and `skills.yaml` for [agent skills](skills.md); `.yml` is also accepted):
 
 ```yaml
 rules:

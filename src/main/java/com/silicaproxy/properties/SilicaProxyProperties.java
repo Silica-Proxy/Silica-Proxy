@@ -30,7 +30,10 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @ConfigurationProperties(prefix = "silicaproxy")
 @Validated
@@ -343,8 +346,24 @@ public record SilicaProxyProperties(
         // Async, blocking, fail-closed only : how long the client's request is held waiting for the
         // callback before the temporary 429 is answered. 0 = no wait (429 at once). Must stay below
         // the repository manager's read timeout (Nexus, Artifactory).
-        @DefaultValue("0") @PositiveOrZero int awaitVerdictSeconds
-    ) {}
+        @DefaultValue("0") @PositiveOrZero int awaitVerdictSeconds,
+        // Ecosystems this service validates. Skills are opt-in : a package scanner cannot vet them.
+        @DefaultValue({"npm", "pypi", "maven"}) List<String> ecosystems
+    ) {
+        private static final Set<String> SUPPORTED_ECOSYSTEMS = Set.of("npm", "pypi", "maven", "skill");
+
+        // A misspelled ecosystem would silently disable the service for it : refused at startup.
+        public ExternalValidationServiceProperties {
+            ecosystems = ecosystems.stream().map(e -> e.strip().toLowerCase(Locale.ROOT)).distinct().toList();
+            if (ecosystems.isEmpty() || !SUPPORTED_ECOSYSTEMS.containsAll(ecosystems)) {
+                throw new IllegalArgumentException("ecosystems must list at least one of npm, pypi, maven, skill : " + ecosystems);
+            }
+        }
+
+        public boolean validates(String ecosystem) {
+            return ecosystems.contains(ecosystem.toLowerCase(Locale.ROOT));
+        }
+    }
 
     // Bound case-insensitively ("sync" or "SYNC") ; any other value fails at startup.
     public enum ExternalValidationMode {

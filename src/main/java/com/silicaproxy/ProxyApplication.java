@@ -24,6 +24,7 @@ import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.AdminApiProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
+import com.silicaproxy.properties.SkillsProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
 
 /**
@@ -33,7 +34,7 @@ import com.silicaproxy.properties.UpstreamThrottleProperties;
  */
 @SpringBootApplication
 @EnableConfigurationProperties({SilicaProxyProperties.class, AdminApiProperties.class, NpmPackumentIndexProperties.class,
-        ResponseIdentificationProperties.class, UpstreamThrottleProperties.class})
+        ResponseIdentificationProperties.class, UpstreamThrottleProperties.class, SkillsProperties.class})
 public class ProxyApplication {
 
     public static void main(String[] args) {

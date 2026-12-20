@@ -31,6 +31,7 @@ import com.silicaproxy.model.entity.ExternalValidationVerdictEntry;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationMode;
 import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationServiceProperties;
+import com.silicaproxy.service.interception.ParsedPackage;
 import io.micrometer.core.annotation.Timed;
 import jakarta.annotation.PostConstruct;
 import org.jspecify.annotations.NullMarked;
@@ -121,10 +122,11 @@ public class ExternalValidationService {
         services.forEach((name, props) -> {
             LOG.info("External validation service '{}' loaded: enabled={}, mode={}, url={}, blocking={}, "
                             + "failOpen={}, timeoutSeconds={}, cacheTtlMinutes={}, headCheck={}, "
-                            + "awaitVerdictSeconds={}",
+                            + "awaitVerdictSeconds={}, ecosystems={}",
                     name, props.enabled(), props.mode(), props.url(), props.blocking(),
                     props.failOpen(), props.timeoutSeconds(), props.cacheTtlMinutes(), props.headCheck(),
-                    props.awaitVerdictSeconds());
+                    props.awaitVerdictSeconds(), props.ecosystems());
+            checkSkillService(name, props);
             // Only a request that would be blocked temporarily is ever held : say so rather than let
             // the setting silently do nothing.
             boolean awaitApplies = props.mode() == ExternalValidationMode.ASYNC && props.blocking() && !props.failOpen();
@@ -134,6 +136,22 @@ public class ExternalValidationService {
                         name, props.awaitVerdictSeconds());
             }
         });
+    }
+
+    // A skill is only relayed once validated. The BLOCKED verdict of a non-blocking service counts as
+    // an ALLOW, so such a service would let through the very skills it rejects : refused at startup.
+    private static void checkSkillService(String name, ExternalValidationServiceProperties props) {
+        if (!props.enabled() || !props.validates(ParsedPackage.SKILL)) {
+            return;
+        }
+        if (!props.blocking()) {
+            throw new IllegalStateException("External validation service '" + name
+                    + "' validates the skill ecosystem : it must be configured with blocking=true.");
+        }
+        if (props.failOpen()) {
+            LOG.warn("External validation service '{}': fail-open=true does not apply to skills, a skill without "
+                    + "a verdict is always answered 429", name);
+        }
     }
 
     @Timed(value = "silicaproxy.service.extvalidation.check",
@@ -146,7 +164,7 @@ public class ExternalValidationService {
 
         List<Map.Entry<String, ExternalValidationServiceProperties>> enabled = allServices.entrySet()
                 .stream()
-                .filter(e -> e.getValue().enabled())
+                .filter(e -> e.getValue().enabled() && e.getValue().validates(ecosystem))
                 .toList();
 
         if (enabled.isEmpty()) {
