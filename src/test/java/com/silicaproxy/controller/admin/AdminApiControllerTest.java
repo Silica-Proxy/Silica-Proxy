@@ -155,6 +155,11 @@ class AdminApiControllerTest extends BaseIntegrationTest {
         assertThat(totals.get("retryLater").asLong()).isZero();
         assertThat(totals.get("wouldBlock").asLong()).isEqualTo(2);
         assertThat(totals.get("wouldRetry").asLong()).isEqualTo(1);
+        long seriesWouldBlock = 0;
+        for (JsonNode bucket : summary.get("series")) {
+            seriesWouldBlock += bucket.get("wouldBlock").asLong();
+        }
+        assertThat(seriesWouldBlock).isEqualTo(2);
         assertThat(summary.get("blocksBySource").size()).isEqualTo(1);
         assertThat(summary.get("wouldBlocksBySource").get(0).get("key").asString()).isEqualTo("REGISTRY_QUARANTINE");
         assertThat(summary.get("topWouldBlockPackages").size()).isEqualTo(1);
@@ -262,6 +267,7 @@ class AdminApiControllerTest extends BaseIntegrationTest {
         assertThat(properties.get("security.api-auth.key-read").asString()).isEqualTo("****");
         assertThat(properties.get("quarantine.enabled").asString()).isIn("true", "false");
         assertThat(properties.has("upstream-throttle.enabled")).isTrue();
+        assertThat(properties.get("enforcement.mode").asString()).isEqualTo("ENFORCE");
     }
 
     private void validationEvent(String pkg, String version, String event, String verdict, int secondsAgo) {

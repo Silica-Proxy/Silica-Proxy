@@ -212,7 +212,7 @@
     {
       "id": 16,
       "title": "Enforcement Mode",
-      "description": "OBSERVE: packages that would be blocked are downloaded and only recorded as WOULD_BLOCK (silicaproxy.enforcement.mode). The proxy does not protect while it is on, known malware excepted.",
+      "description": "OBSERVE: packages that would be blocked are downloaded and only recorded as WOULD_BLOCK (silicaproxy.enforcement.mode). The proxy does not protect while it is on.",
       "type": "stat",
       "gridPos": { "h": 4, "w": 6, "x": 12, "y": 5 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },

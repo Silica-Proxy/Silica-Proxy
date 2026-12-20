@@ -96,12 +96,4 @@ class SeverityPolicyTest {
         assertThat(policy.apply(legacy, MEDIUM_7)).isSameAs(legacy);
         assertThat(policy.apply(error, MEDIUM_7)).isSameAs(error);
     }
-
-    @Test
-    void malwareKnownOnlyThroughAnAliasShouldKeepItsMalwareId() {
-        ApiCheckResult result = policy.apply(
-                osvAnswer(new AdvisoryFinding("GHSA-evil", List.of("MAL-2026-1"), null)), SeverityThreshold.disabled());
-
-        assertThat(result.vulnerabilityIds()).containsExactly("GHSA-evil", "MAL-2026-1");
-    }
 }

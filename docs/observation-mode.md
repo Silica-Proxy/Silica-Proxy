@@ -4,13 +4,13 @@ In observation mode, SilicaProxy evaluates every package as usual but lets the d
 package that would be blocked is only recorded as `WOULD_BLOCK`. Use it to put SilicaProxy in front
 of existing builds without breaking them, and to know the effect of the blocks before applying them.
 
-> **The proxy does not protect while this mode is on**, known malware excepted. It is off by default.
+> **The proxy does not protect while this mode is on**: nothing is blocked, not even known malware. It
+> is off by default.
 
 ```yaml
 silicaproxy:
   enforcement:
-    mode: OBSERVE          # default: ENFORCE
-    block-malware: true    # default
+    mode: OBSERVE    # default: ENFORCE
 ```
 
 Or `SILICAPROXY_ENFORCEMENT_MODE=OBSERVE` (in `docker/.env` with Docker Compose). The setting is read
@@ -21,18 +21,15 @@ same value.
 
 | | `ENFORCE` | `OBSERVE` |
 |---|---|---|
-| Quarantine, CVE, deprecated, company `block` rule, external scanner | `403` | downloaded, `WOULD_BLOCK` |
+| Known malware, quarantine, CVE, deprecated, company `block` rule, external scanner | `403` | downloaded, `WOULD_BLOCK` |
 | Temporary block (scan pending, upstream rate limiting) | `429` | downloaded, `WOULD_BLOCK` |
-| Known malware (`MAL-*` advisory or OpenSSF source) | `403` | `403`, unless `block-malware: false` |
-| Body that does not match its announced checksum | download cut | download cut |
+| Body that does not match its announced checksum | download cut | download cut (corrupted file, not a policy) |
 
-- **Malware behind another block.** The evaluation stops at the first block, so a quarantined version
-  is normally never looked up in OSV. In observation mode, the local database then the OSV live API
-  (when enabled) are asked whether the version is a known malware before letting it through. If OSV
-  does not answer, a malware missing from the local database goes through.
+- **One reason per download.** The evaluation stops at the first block, as in `ENFORCE`: a quarantined
+  version is recorded as `REGISTRY_QUARANTINE`, without being looked up in the OSV live API.
 - **External scanners** are still called and their verdicts recorded. `await-verdict-seconds` is
   ignored: nobody waits for an async verdict. A sync service can still slow a request down, up to its
-  `timeout-seconds`. A `BLOCKED` verdict from a scanner is observed, not applied.
+  `timeout-seconds`.
 - **Caches keep the real verdict**, so there is nothing to evict when going back to `ENFORCE`.
 
 ## Reading the results
@@ -58,10 +55,12 @@ in the results. For a complete picture, observe through a new remote repository 
 
 ## From observation to enforcement
 
-1. **Observe** for long enough to cover your usual builds, for example two weeks.
-2. **Adjust**: upgrade the vulnerable packages, tune the quarantine, add `allow` rules with `expires`
+1. **Check for malware first.** Rows with `decision_source = 'PUBLIC_VULN_MALWARE'`, or a `MAL-` id in the
+   reason, were really downloaded: treat them as an incident, without waiting for the end.
+2. **Observe** for long enough to cover your usual builds, for example two weeks.
+3. **Adjust**: upgrade the vulnerable packages, tune the quarantine, add `allow` rules with `expires`
    ([company policies](policies.md)).
-3. **Purge the artifact repository.** What Nexus or Artifactory stored during the observation is served
+4. **Purge the artifact repository.** What Nexus or Artifactory stored during the observation is served
    without going through SilicaProxy again, even once blocked. List the versions to delete:
 
    ```sql
@@ -72,4 +71,4 @@ in the results. For a complete picture, observe through a new remote repository 
    ORDER BY downloads DESC;
    ```
 
-4. **Enforce**: set `mode: ENFORCE` and restart.
+5. **Enforce**: set `mode: ENFORCE` and restart.
