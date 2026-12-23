@@ -17,11 +17,14 @@
 
 package com.silicaproxy.dao.policy;
 
+import com.silicaproxy.model.dto.DecisionFinding;
+import com.silicaproxy.model.dto.PackageVersion;
 import org.jspecify.annotations.NullMarked;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import io.micrometer.core.annotation.Timed;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Locale;
 import java.sql.Timestamp;
@@ -41,9 +44,11 @@ import java.util.Optional;
 public class MetadataCacheDao {
 
     private final JdbcClient jdbcClient;
+    private final ObjectMapper objectMapper;
 
-    public MetadataCacheDao(JdbcClient jdbcClient) {
+    public MetadataCacheDao(JdbcClient jdbcClient, ObjectMapper objectMapper) {
         this.jdbcClient = jdbcClient;
+        this.objectMapper = objectMapper;
     }
 
     @Timed(value = "silicaproxy.dao.metadatacache.getpackagepublishedat",
@@ -106,11 +111,21 @@ public class MetadataCacheDao {
             String apiSource,
             Instant expiresAt,
             List<String> vulnerabilityIds) {
+        saveApiCache(new PackageVersion(ecosystem, packageName, version), isSecure, apiSource, expiresAt, vulnerabilityIds,
+                List.of());
+    }
+
+    // findings : the causes of a BLOCK, so that a later block served from the cache can still give them.
+    public void saveApiCache(PackageVersion pkg, boolean isSecure, String apiSource, Instant expiresAt,
+            List<String> vulnerabilityIds, List<DecisionFinding> findings) {
         String sql = """
             INSERT INTO api_cache (package_name, ecosystem, package_version, is_secure, api_source, scan_details, expires_at)
             VALUES (:packageName, :ecosystem, :version, :isSecure, :apiSource,
-                    CASE WHEN cardinality(CAST(:vulnerabilityIds AS text[])) = 0 THEN NULL
-                         ELSE jsonb_build_object('vulnerabilityIds', to_jsonb(CAST(:vulnerabilityIds AS text[]))) END,
+                    NULLIF(CASE WHEN cardinality(CAST(:vulnerabilityIds AS text[])) = 0 THEN '{}'::jsonb
+                                ELSE jsonb_build_object('vulnerabilityIds', to_jsonb(CAST(:vulnerabilityIds AS text[]))) END
+                           || CASE WHEN :findings::jsonb = '[]'::jsonb THEN '{}'::jsonb
+                                   ELSE jsonb_build_object('findings', :findings::jsonb) END,
+                           '{}'::jsonb),
                     :expiresAt)
             ON CONFLICT (package_name, ecosystem, package_version) DO UPDATE SET
                 is_secure = EXCLUDED.is_secure,
@@ -119,14 +134,41 @@ public class MetadataCacheDao {
                 expires_at = EXCLUDED.expires_at
             """;
         jdbcClient.sql(sql)
-                .param("packageName", packageName)
-                .param("ecosystem", ecosystem.toLowerCase(Locale.ROOT))
-                .param("version", version)
+                .param("packageName", pkg.packageName())
+                .param("ecosystem", pkg.ecosystem().toLowerCase(Locale.ROOT))
+                .param("version", pkg.packageVersion())
+                .param("findings", objectMapper.writeValueAsString(findings))
                 .param("isSecure", isSecure)
                 .param("apiSource", apiSource)
                 .param("vulnerabilityIds", vulnerabilityIds.toArray(new String[0]))
                 .param("expiresAt", Timestamp.from(expiresAt))
                 .update();
+    }
+
+    /** The BLOCK cached for a version, with the causes stored next to it. */
+    public Optional<CachedBlock> findCachedBlock(PackageVersion pkg) {
+        return jdbcClient.sql("""
+                SELECT api_source, COALESCE(scan_details -> 'vulnerabilityIds', '[]'::jsonb)::text AS ids,
+                       COALESCE(scan_details -> 'findings', '[]'::jsonb)::text AS findings
+                FROM api_cache
+                WHERE package_name = :packageName AND ecosystem = :ecosystem AND package_version = :version
+                  AND NOT is_secure AND api_source IS NOT NULL
+                """)
+                .param("packageName", pkg.packageName())
+                .param("ecosystem", pkg.ecosystem().toLowerCase(Locale.ROOT))
+                .param("version", pkg.packageVersion())
+                .query((rs, rowNum) -> new CachedBlock(rs.getString("api_source"),
+                        List.of(objectMapper.readValue(rs.getString("ids"), String[].class)),
+                        List.of(objectMapper.readValue(rs.getString("findings"), DecisionFinding[].class))))
+                .optional();
+    }
+
+    /** {@code findings} is empty for a row written before they were stored : only the ids are known then. */
+    public record CachedBlock(String apiSource, List<String> vulnerabilityIds, List<DecisionFinding> findings) {
+        public CachedBlock {
+            vulnerabilityIds = List.copyOf(vulnerabilityIds);
+            findings = List.copyOf(findings);
+        }
     }
 
     // Only an ALLOW is dropped : a cached BLOCK stays correct whatever verdict arrives later.

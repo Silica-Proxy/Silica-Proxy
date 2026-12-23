@@ -20,10 +20,13 @@ package com.silicaproxy.service.decision;
 import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.client.RegistryClient;
 import com.silicaproxy.model.dto.ApiCheckResult;
+import com.silicaproxy.model.dto.DecisionFinding;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
 import com.silicaproxy.model.dto.ExternalValidationOutcome;
+import com.silicaproxy.model.dto.FindingType;
 import com.silicaproxy.model.dto.PackageMetadataResult;
+import com.silicaproxy.model.dto.PackageVersion;
 import com.silicaproxy.model.dto.RegistryLookup;
 import com.silicaproxy.model.dto.SeverityThreshold;
 import com.silicaproxy.model.dto.Verdict;
@@ -57,6 +60,9 @@ import java.util.OptionalInt;
 public class SecurityService {
 
     private static final Logger LOG = LoggerFactory.getLogger(SecurityService.class);
+
+    // Provider of the findings that come from the package registry (quarantine, deprecation).
+    private static final String REGISTRY_PROVIDER = "registry";
 
     private final LocalDecisionEvaluator localDecisionEvaluator;
     private final RegistryClient registryClient;
@@ -319,9 +325,10 @@ public class SecurityService {
                     ? metadata.deprecationReason() : "The package is deprecated or removed (yanked).";
             // Verdict in persistent cache with infinite TTL (ex: 9999-12-31)
             Instant infiniteExpiry = Instant.parse("9999-12-31T23:59:59Z");
-            caches.metadataCacheDao().saveApiCache(packageName, ecosystem, version, false,
-                    DecisionSource.REGISTRY_DEPRECATION.name(), infiniteExpiry);
-            return Optional.of(DecisionResult.block(DecisionSource.REGISTRY_DEPRECATION, reason));
+            List<DecisionFinding> findings = List.of(DecisionFinding.of(FindingType.DEPRECATED, REGISTRY_PROVIDER, reason));
+            caches.metadataCacheDao().saveApiCache(new PackageVersion(ecosystem, packageName, version), false,
+                    DecisionSource.REGISTRY_DEPRECATION.name(), infiniteExpiry, List.of(), findings);
+            return Optional.of(DecisionResult.block(DecisionSource.REGISTRY_DEPRECATION, reason, findings));
         }
 
         if (isQuarantined(ecosystem, metadata.publishedAt(), now)) {
@@ -331,7 +338,9 @@ public class SecurityService {
                     "Package %s version %s was published %d days ago"
                     + " (required threshold: %d days). Temporarily blocked by anti-typosquatting quarantine.",
                     packageName, version, ageInDays, minAgeDays);
-            return Optional.of(DecisionResult.block(DecisionSource.REGISTRY_QUARANTINE, reason));
+            return Optional.of(DecisionResult.block(DecisionSource.REGISTRY_QUARANTINE, reason,
+                    List.of(new DecisionFinding(FindingType.QUARANTINE, REGISTRY_PROVIDER, null, reason, null,
+                            metadata.publishedAt().plus(minAgeDays, ChronoUnit.DAYS)))));
         }
 
         return Optional.empty();
@@ -439,6 +448,7 @@ public class SecurityService {
             String packageName, String version, String ecosystem, DecisionSource source, String providerLabel,
             ApiCheckResult result, AllowCaching allowCaching) {
         boolean isSecure = !result.vulnerable();
+        List<DecisionFinding> findings = blockingFindings(result, providerLabel);
 
         // Configurable different TTL for BLOCK and ALLOW (0 = do not cache) : BLOCK always,
         // ALLOW only if configured
@@ -446,8 +456,8 @@ public class SecurityService {
             cacheAllowVerdict(packageName, version, ecosystem, source, result.vulnerabilityIds(), allowCaching);
         } else if (properties.apiCache().blockVerdictTtlMinutes() > 0) {
             Instant expiresAt = Instant.now().plus(properties.apiCache().blockVerdictTtlMinutes(), ChronoUnit.MINUTES);
-            caches.metadataCacheDao().saveApiCache(packageName, ecosystem, version, false, source.name(), expiresAt,
-                    result.vulnerabilityIds());
+            caches.metadataCacheDao().saveApiCache(new PackageVersion(ecosystem, packageName, version), false,
+                    source.name(), expiresAt, result.vulnerabilityIds(), findings);
         }
 
         if (isSecure) {
@@ -455,7 +465,18 @@ public class SecurityService {
         }
         String ids = result.vulnerabilityIds().isEmpty() ? "" : " (" + String.join(", ", result.vulnerabilityIds()) + ")";
         return DecisionResult.block(source,
-                "The package contains a vulnerability reported by external API " + providerLabel + ids + ".");
+                "The package contains a vulnerability reported by external API " + providerLabel + ids + ".",
+                findings);
+    }
+
+    // SeverityPolicy leaves only the ids of the blocking advisories in vulnerabilityIds.
+    private static List<DecisionFinding> blockingFindings(ApiCheckResult result, String providerLabel) {
+        return result.findings().stream()
+                .filter(finding -> result.vulnerable() && result.vulnerabilityIds().contains(finding.id()))
+                .map(finding -> new DecisionFinding(
+                        finding.isMalware() ? FindingType.MALWARE : FindingType.VULNERABILITY,
+                        providerLabel, finding.id(), finding.summary(), finding.cvssScore(), null))
+                .toList();
     }
 
     private boolean isDeprecationFilteringEnabled(String ecosystem) {

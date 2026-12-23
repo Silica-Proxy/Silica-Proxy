@@ -97,6 +97,18 @@ Every YAML property can be overridden by an environment variable. Spring Boot's 
 | | `silicaproxy.external-validation.services.<name>.head-check-cache-ttl-minutes` | `SILICAPROXY_EXTERNALVALIDATION_SERVICES_<NAME>_HEADCHECKCACHETTLMINUTES` | `10` | How long the HEAD outcome (found / not found) is cached in PostgreSQL (`upstream_head_cache`), shared across instances |
 | | `silicaproxy.http-client.external-validation-read-timeout-seconds` | `SILICAPROXY_HTTP_CLIENT_EXTERNAL_VALIDATION_READ_TIMEOUT_SECONDS` | `1` | HTTP read timeout for the async trigger call (acknowledgment only) — sync calls wait for `services.<name>.timeout-seconds` instead |
 | | `silicaproxy.corporate-proxy.scope.external-validation` | `SILICAPROXY_CORPORATE_PROXY_SCOPE_EXTERNAL_VALIDATION`           | `false` | Route external validation traffic through the corporate proxy |
+| **Webhooks** | `silicaproxy.corporate-proxy.scope.webhooks` | `SILICAPROXY_CORPORATE_PROXY_SCOPE_WEBHOOKS` | `false` | Route the webhook calls through the corporate proxy |
+| | `silicaproxy.webhooks.lookback-days` | `SILICAPROXY_WEBHOOKS_LOOKBACKDAYS` | `90` | Days of allowed downloads checked again after each vulnerability synchronization (1 to 365) ([webhooks](webhooks.md)) |
+| | `silicaproxy.webhooks.endpoints.<name>.url` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_URL` | — | API to call, required |
+| | `silicaproxy.webhooks.endpoints.<name>.api-key` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_APIKEY` | _(empty)_ | Sent as `Authorization: Bearer` |
+| | `silicaproxy.webhooks.endpoints.<name>.enabled` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_ENABLED` | `true` | Switch an API off without removing its configuration |
+| | `silicaproxy.webhooks.endpoints.<name>.danger-already-downloaded` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_DANGERALREADYDOWNLOADED` | `true` | Send `DANGER_ALREADY_DOWNLOADED` |
+| | `silicaproxy.webhooks.endpoints.<name>.danger-blocked` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_DANGERBLOCKED` | `true` | Send `DANGER_BLOCKED` |
+| | `silicaproxy.webhooks.endpoints.<name>.rule-blocked` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_RULEBLOCKED` | `true` | Send `RULE_BLOCKED` |
+| | `silicaproxy.webhooks.endpoints.<name>.unverified-blocked` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_UNVERIFIEDBLOCKED` | `true` | Send `UNVERIFIED_BLOCKED` |
+| | `silicaproxy.webhooks.endpoints.<name>.repeat-blocked-after-minutes` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_REPEATBLOCKEDAFTERMINUTES` | `1440` | Delay before an identical block is sent again; `0` = every block, at most `43200` (30 days) |
+| | `silicaproxy.webhooks.endpoints.<name>.allow-internal-network` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_ALLOWINTERNALNETWORK` | `false` | Allow a private address, refused otherwise even when `security.ssrf-protection.enabled` is `false` |
+| | `silicaproxy.webhooks.endpoints.<name>.include-url-params` | `SILICAPROXY_WEBHOOKS_ENDPOINTS_<NAME>_INCLUDEURLPARAMS` | `false` | Keep the query string of the package URLs, which may hold a token |
 | **API call log** | `silicaproxy.api-call-log.enabled` | `SILICAPROXY_API_CALL_LOG_ENABLED`                                | `false` | Audit every live OSV/deps.dev call in `api_call_log` — **disabled by default, see warning below** |
 | | `silicaproxy.api-call-log.flush-interval-seconds` | `SILICAPROXY_API_CALL_LOG_FLUSH_INTERVAL_SECONDS`                 | `30` | Batch flush interval (seconds) |
 | | `silicaproxy.api-call-log.buffer-capacity` | `SILICAPROXY_API_CALL_LOG_BUFFER_CAPACITY`                        | `5000` | In-memory buffer size before entries are dropped |

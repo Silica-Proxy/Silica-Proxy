@@ -18,8 +18,10 @@
 package com.silicaproxy.service.decision;
 
 import com.silicaproxy.dao.policy.DecisionDao;
+import com.silicaproxy.model.dto.BlockingAdvisory;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
+import com.silicaproxy.model.dto.PackageVersion;
 import com.silicaproxy.model.dto.RangeCandidate;
 import com.silicaproxy.model.dto.SeverityThreshold;
 import com.silicaproxy.service.vulnerability.version.OsvRangeEvaluator;
@@ -30,6 +32,9 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -69,20 +74,52 @@ public class LocalDecisionEvaluator {
     private Optional<DecisionResult> matchRanges(String packageName, String version, String ecosystem,
             SeverityThreshold threshold) {
         for (RangeCandidate candidate : decisionDao.findRangeCandidates(packageName, ecosystem, threshold)) {
-            JsonNode ranges;
-            try {
-                ranges = objectMapper.readTree(candidate.rangesJson());
-            } catch (RuntimeException e) {
-                LOGGER.warn("Unreadable affected_ranges for advisory {} ({}), row ignored",
-                        candidate.id(), packageName, e);
-                continue;
-            }
-            if (OsvRangeEvaluator.isAffected(ecosystem, version, ranges)) {
+            if (rangesMatch(candidate.id(), candidate.rangesJson(), packageName, version, ecosystem)) {
                 DecisionSource source = candidate.id().startsWith("MAL-") || "OPENSSF".equals(candidate.source())
                         ? DecisionSource.PUBLIC_VULN_MALWARE : DecisionSource.PUBLIC_VULN;
                 return Optional.of(DecisionResult.block(source, candidate.summary()));
             }
         }
         return Optional.empty();
+    }
+
+    private boolean rangesMatch(String advisoryId, String rangesJson, String packageName, String version, String ecosystem) {
+        JsonNode ranges;
+        try {
+            ranges = objectMapper.readTree(rangesJson);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Unreadable affected_ranges for advisory {} ({}), row ignored", advisoryId, packageName, e);
+            return false;
+        }
+        return OsvRangeEvaluator.isAffected(ecosystem, version, ranges);
+    }
+
+    /**
+     * Every local advisory blocking the version, malware first, under the same rules as {@link #evaluate}, which
+     * stops at the first one. Company policies are not looked at.
+     */
+    public List<BlockingAdvisory> findBlockingAdvisories(String packageName, String version, String ecosystem,
+            SeverityThreshold threshold) {
+        return decisionDao.findAdvisoryCandidates(packageName, version, ecosystem, threshold).stream()
+                .filter(c -> c.matched() || rangesMatch(c.id(), c.rangesJson(), packageName, version, ecosystem))
+                .map(c -> new BlockingAdvisory(c.id(), c.source(), c.summary(), c.cvss(), c.malware(), c.anomaly(),
+                        List.of(objectMapper.readValue(c.relatedIdsJson(), String[].class))))
+                .sorted(Comparator.comparing(BlockingAdvisory::malware).reversed()
+                        .thenComparing(BlockingAdvisory::anomaly)
+                        .thenComparing(BlockingAdvisory::id))
+                .toList();
+    }
+
+    /** Whether a company rule in force allows the version. */
+    public boolean isAllowedByPolicy(String packageName, String version, String ecosystem, SeverityThreshold threshold) {
+        return decisionDao.evaluateDecision(packageName, version, ecosystem, threshold)
+                .filter(d -> d.sourceType() == DecisionSource.COMPANY_POLICY && !d.isBlocked())
+                .isPresent();
+    }
+
+    /** Versions allowed since {@code since} that {@link #findBlockingAdvisories} may find dangerous. */
+    public List<PackageVersion> findAllowedVersionsToCheck(String ecosystem, Instant since, SeverityThreshold threshold,
+            boolean malwareOnly) {
+        return decisionDao.findAllowedVersionsToCheck(ecosystem, since, threshold, malwareOnly);
     }
 }

@@ -29,12 +29,18 @@ import java.util.List;
  * @param id         advisory id (GHSA-..., PYSEC-..., MAL-...)
  * @param relatedIds ids the advisory is also known under (aliases, upstream)
  * @param cvssScore  score from {@code AdvisorySeverityScorer}, {@code null} when unknown
+ * @param summary    short description, {@code null} when the API gives none
  */
 @NullMarked
-public record AdvisoryFinding(String id, List<String> relatedIds, @Nullable Double cvssScore) {
+public record AdvisoryFinding(String id, List<String> relatedIds, @Nullable Double cvssScore,
+                              @Nullable String summary) {
 
     public AdvisoryFinding {
         relatedIds = List.copyOf(relatedIds);
+    }
+
+    public AdvisoryFinding(String id, List<String> relatedIds, @Nullable Double cvssScore) {
+        this(id, relatedIds, cvssScore, null);
     }
 
     /** Known malware (OSV MAL- ids) : always blocked, whatever the threshold. */

@@ -291,13 +291,15 @@ com.silicaproxy
 │   ├── decision/         SecurityService orchestrator, api_cache cleanup, external validation
 │   ├── audit/            Async audit log
 │   ├── monitoring/       Health checks, data inventory
-│   └── search/           Package search
+│   ├── search/           Package search
+│   └── webhook/          Outgoing events: blocks, packages already downloaded, sending
 ├── dao/
 │   ├── policy/           SQL — company_policies, decision cache, metadata cache, external validation
 │   ├── vulnerability/    SQL — public_vulnerabilities
 │   ├── sync/             SQL — sync_status, sync_run_history, shedlock, health
 │   ├── audit/            SQL — proxy_audit_logs, api_call_log
-│   └── client/           HTTP — OSV, deps.dev, registry, Git, proxy stream, external validation
+│   ├── client/           HTTP — OSV, deps.dev, registry, Git, proxy stream, external validation
+│   └── webhook/          SQL — webhook deliveries, analysis state, allowed downloads
 ├── config/               Spring configuration (async, HTTP client, SSRF, scheduler)
 ├── model/
 │   ├── dto/              Data transfer objects

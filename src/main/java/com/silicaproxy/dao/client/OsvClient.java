@@ -117,7 +117,7 @@ public class OsvClient {
                 String id = vuln.path("id").asString("");
                 if (!id.isEmpty()) {
                     findings.add(new AdvisoryFinding(id, AdvisorySeverityScorer.relatedIds(vuln),
-                            severityScorer.score(vuln)));
+                            severityScorer.score(vuln), vuln.path("summary").asString(null)));
                 }
             }
             return ApiCheckResult.ofFindings(200, responseTimeMs, findings);

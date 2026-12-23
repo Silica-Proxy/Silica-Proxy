@@ -32,6 +32,9 @@ same value.
   `timeout-seconds`.
 - **Caches keep the real verdict**, so there is nothing to evict when going back to `ENFORCE`.
 
+- **[Webhooks](webhooks.md)** are not called: neither for the recorded blocks nor for the packages already
+  downloaded.
+
 ## Reading the results
 
 Each decision is a row of `proxy_audit_logs`, with the check (`decision_source`) and the reason.

@@ -82,7 +82,7 @@ class ProxyControllerUnidentifiedTarballTest {
                 new PackageIdentificationService(urlParserService, index, properties), index,
                 HttpsUpgradePolicy.upgradeAll(), mock(ResponseIdentificationService.class),
                 new ProxyControllerMetrics(new SimpleMeterRegistry()), new JsonMapper(),
-                ClientIdentityResolver.untrusting(), UpstreamThrottle.standalone(), 30, enforcement);
+                ClientIdentityResolver.untrusting(), UpstreamThrottle.standalone(), 30, enforcement, (decision, pkg, url) -> { });
         when(urlParserService.parseUrl(anyString())).thenReturn(new ParsedPackage("unknown", "unknown", "unknown"));
         when(urlParserService.detectNpmMetadata(anyString(), any(HttpHeaders.class)))
                 .thenReturn(Optional.of(new ParsedPackage("unknown", "unknown", "npm")));
