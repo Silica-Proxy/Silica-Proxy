@@ -165,6 +165,15 @@ Metric names, tag keys, and tag values are all defined once in `com.silicaproxy.
 | `silicaproxy.external.validation.block_reason` | Counter | `reason` (`VERDICT`/`PENDING`/`UNAVAILABLE`) | Distinguishes a genuine malicious verdict from a package only blocked temporarily by a fail-closed service: scan still running (`PENDING`), or service unavailable/slow (`UNAVAILABLE`) — an infra incident, not a real threat. |
 | `silicaproxy.external.validation.callback` | Counter | `service`, `result` (`PROCESSED`/`NOT_FOUND`/`UNAUTHORIZED`) | Every request to `POST /external-validation/callback/{token}`. `NOT_FOUND`/`UNAUTHORIZED` surface replay attempts, stale/duplicate deliveries, or a misconfigured API key. |
 
+**Webhooks** ([details](webhooks.md))
+
+| Metric | Type | Tags | Description |
+|---|---|---|---|
+| `silicaproxy.webhook.deliveries` | Counter | `service` (name of the API), `result` (`SENT`/`RETRY`/`FAILED`) | Calls to the configured APIs. `FAILED` = event given up for this API: worth an alert, see [Lost events](webhooks.md#lost-events). |
+| `silicaproxy.webhook.blocks.lost` | Counter | — | Block events lost before being stored (queue full or database error). |
+| `silicaproxy.webhook.analysis` | Timer | `type` (`MALWARE`/`FULL`) | Duration of the check of the packages already downloaded. |
+| `silicaproxy.webhook.analysis.existing_cves` | Counter | — | Versions with a CVE found by the first analysis, recorded but not sent. |
+
 **Vulnerability sync (OSV incremental)**
 
 | Metric | Type | Tags | Description |

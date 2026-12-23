@@ -25,6 +25,7 @@ import com.silicaproxy.properties.NpmPackumentIndexProperties;
 import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
+import com.silicaproxy.properties.WebhookProperties;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -45,13 +46,14 @@ public class AdminConfigController {
     public AdminConfigController(SilicaProxyProperties silicaProxy, NpmPackumentIndexProperties npmPackumentIndex,
                                  ResponseIdentificationProperties responseIdentification,
                                  UpstreamThrottleProperties upstreamThrottle,
-                                 EnforcementProperties enforcement) {
+                                 EnforcementProperties enforcement, WebhookProperties webhooks) {
         // Bound once at startup and immutable : flattened once.
         Map<String, String> flat = new LinkedHashMap<>(ConfigTreePrinter.flatten(silicaProxy));
         ConfigTreePrinter.flatten(npmPackumentIndex).forEach((k, v) -> flat.put("npm-packument-index." + k, v));
         ConfigTreePrinter.flatten(responseIdentification).forEach((k, v) -> flat.put("response-identification." + k, v));
         ConfigTreePrinter.flatten(upstreamThrottle).forEach((k, v) -> flat.put("upstream-throttle." + k, v));
         ConfigTreePrinter.flatten(enforcement).forEach((k, v) -> flat.put("enforcement." + k, v));
+        ConfigTreePrinter.flatten(webhooks).forEach((k, v) -> flat.put("webhooks." + k, v));
         this.properties = Map.copyOf(flat);
     }
 

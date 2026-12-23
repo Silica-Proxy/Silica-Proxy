@@ -1,0 +1,373 @@
+/*
+ * Copyright 2026 SilicaProxy Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.silicaproxy.service.webhook;
+
+import com.silicaproxy.dao.client.ProxyStreamClient;
+import com.silicaproxy.dao.webhook.WebhookDeliveryDao;
+import com.silicaproxy.dao.webhook.WebhookDeliveryDao.ClaimedDelivery;
+import com.silicaproxy.dao.webhook.WebhookDeliveryDao.NewDelivery;
+import com.silicaproxy.model.dto.WebhookEventType;
+import com.silicaproxy.properties.WebhookProperties;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Block events from the download to the call, late verdicts, and sending. */
+class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private WebhookDeliveryDao deliveryDao;
+
+    @Autowired
+    private WebhookSender sender;
+
+    @Autowired
+    private WebhookProperties properties;
+
+    @Autowired
+    private LateVerdictService lateVerdicts;
+
+    @MockitoBean
+    private ProxyStreamClient proxyStreamClient;
+
+    @DynamicPropertySource
+    static void scanner(DynamicPropertyRegistry registry) {
+        registry.add("silicaproxy.npm-packument-index.unidentified-tarball-action", () -> "BLOCK");
+        registry.add("silicaproxy.external-validation.callback-base-url", () -> "http://localhost:0");
+        for (String name : List.of("guardian", "informative")) {
+            String prefix = "silicaproxy.external-validation.services." + name + ".";
+            registry.add(prefix + "enabled", () -> "true");
+            registry.add(prefix + "url", () -> "http://localhost:" + wireMock.port() + "/scan");
+            registry.add(prefix + "mode", () -> "async");
+            registry.add(prefix + "blocking", () -> String.valueOf("guardian".equals(name)));
+            registry.add(prefix + "fail-open", () -> "true");
+        }
+    }
+
+    private int download(String url) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setProxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port)));
+        return RestClient.builder().requestFactory(factory).defaultStatusHandler(status -> true, (req, res) -> { }).build()
+                .get().uri(url).header("User-Agent", "npm/10.5.0").retrieve().toBodilessEntity().getStatusCode().value();
+    }
+
+    private static String tarball(String name) {
+        return "http://registry.npmjs.org/" + name + "/-/" + name + "-1.0.0.tgz";
+    }
+
+    // Written in the background.
+    private JsonNode awaitEvent(int count) throws InterruptedException {
+        for (int i = 0; i < 100 && events("all").size() < count; i++) {
+            Thread.sleep(50);
+        }
+        assertThat(events("all")).hasSize(count);
+        return events("all").getLast();
+    }
+
+    private void published(String name, Instant at, String version) {
+        wireMock.stubFor(get(urlEqualTo("/" + name)).willReturn(aResponse().withHeader("Content-Type", "application/json")
+                .withBody("{\"time\": {\"1.0.0\": \"" + at + "\"}, \"versions\": {\"1.0.0\": " + version + "}}")));
+    }
+
+    private static JsonNode finding(JsonNode event, int index) {
+        return event.path("packages").path(0).path("findings").path(index);
+    }
+
+    @Test
+    void aDangerousPackageIsReportedWithEveryAdvisory() throws Exception {
+        advisory("GHSA-x", "wh-cve", 9.9);
+        advisory("MAL-x", "wh-cve", null);
+
+        assertThat(download(tarball("wh-cve") + "?token=abc")).isEqualTo(403);
+        JsonNode event = awaitEvent(1);
+
+        assertThat(event.path("eventType").asString()).isEqualTo("DANGER_BLOCKED");
+        assertThat(event.path("packages").path(0).path("urls").path(0).asString()).endsWith("wh-cve-1.0.0.tgz");
+        assertThat(finding(event, 0).path("type").asString()).isEqualTo("MALWARE");
+        assertThat(finding(event, 1).path("id").asString()).isEqualTo("GHSA-x");
+        assertThat(finding(event, 1).path("reason").asString()).isEqualTo("summary of GHSA-x");
+        assertThat(events("quiet")).isEmpty();
+    }
+
+    @Test
+    void rulesQuarantineAndDeprecationAreRuleBlocks() throws Exception {
+        policy("wh-ruled", "BLOCK");
+        assertThat(download(tarball("wh-ruled"))).isEqualTo(403);
+        JsonNode rule = awaitEvent(1);
+        assertThat(rule.path("eventType").asString()).isEqualTo("RULE_BLOCKED");
+        assertThat(finding(rule, 0).path("type").asString()).isEqualTo("POLICY");
+        assertThat(finding(rule, 0).path("reason").asString()).isEqualTo("team rule");
+
+        Instant yesterday = Instant.now().minus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        published("wh-young", yesterday, "{}");
+        assertThat(download(tarball("wh-young"))).isEqualTo(403);
+        JsonNode quarantine = awaitEvent(2);
+        assertThat(finding(quarantine, 0).path("type").asString()).isEqualTo("QUARANTINE");
+        assertThat(Instant.parse(finding(quarantine, 0).path("blockedUntil").asString())).isEqualTo(yesterday.plus(7, ChronoUnit.DAYS));
+
+        published("wh-old", yesterday.minus(90, ChronoUnit.DAYS), "{\"deprecated\": \"use another\"}");
+        assertThat(download(tarball("wh-old"))).isEqualTo(403);
+        awaitEvent(3);
+        // Served from api_cache this time : the original source and reason are kept.
+        jdbcClient.sql("DELETE FROM webhook_block_state").update();
+        assertThat(download(tarball("wh-old"))).isEqualTo(403);
+        JsonNode cached = awaitEvent(4);
+        assertThat(cached.path("packages").path(0).path("source").asString()).isEqualTo("REGISTRY_DEPRECATION");
+        assertThat(finding(cached, 0).path("type").asString()).isEqualTo("DEPRECATED");
+        assertThat(finding(cached, 0).path("reason").asString()).isEqualTo("use another");
+    }
+
+    @Test
+    void aLiveVulnerabilityKeepsItsDetailsOnceCached() throws Exception {
+        published("wh-live", Instant.now().minus(90, ChronoUnit.DAYS), "{}");
+        wireMock.stubFor(post(urlEqualTo("/scan")).willReturn(aResponse().withStatus(202).withBody("{\"verdict\": \"ALLOWED\"}")));
+        wireMock.stubFor(post(urlEqualTo("/v1/query")).willReturn(aResponse().withHeader("Content-Type", "application/json").withBody("""
+                {"vulns": [{"id": "GHSA-live", "summary": "Remote code execution", "severity": [{"type": "CVSS_V3",
+                  "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}]}""")));
+
+        assertThat(download(tarball("wh-live"))).isEqualTo(403);
+        awaitEvent(1);
+        jdbcClient.sql("DELETE FROM webhook_block_state").update();
+        assertThat(download(tarball("wh-live"))).isEqualTo(403);
+        awaitEvent(2);
+
+        assertThat(events("all")).allSatisfy(event -> {
+            assertThat(event.path("eventType").asString()).isEqualTo("DANGER_BLOCKED");
+            assertThat(event.path("packages").path(0).path("source").asString()).isEqualTo("OSV_LIVE");
+            assertThat(finding(event, 0).path("id").asString()).isEqualTo("GHSA-live");
+            assertThat(finding(event, 0).path("reason").asString()).isEqualTo("Remote code execution");
+            assertThat(finding(event, 0).path("cvss").asDouble()).isEqualTo(9.8);
+        });
+    }
+
+    @Test
+    void anUnidentifiedPackageHasNoNameAndIsKeyedByItsUrl() throws Exception {
+        assertThat(download("http://files.example.com/opaque/one.tgz?t=1")).isEqualTo(403);
+        JsonNode event = awaitEvent(1);
+        assertThat(event.path("eventType").asString()).isEqualTo("UNVERIFIED_BLOCKED");
+        assertThat(event.path("packages").path(0).path("name").isNull()).isTrue();
+        assertThat(event.path("packages").path(0).path("version").isNull()).isTrue();
+
+        download("http://files.example.com/opaque/one.tgz?t=2");
+        download("http://files.example.com/opaque/two.tgz");
+        assertThat(awaitEvent(2).path("packages").path(0).path("urls").path(0).asString()).endsWith("two.tgz");
+    }
+
+    @Test
+    void identicalBlocksFromSeveralInstancesAreStoredOnce() throws Exception {
+        try (ExecutorService executor = Executors.newFixedThreadPool(16)) {
+            List<Future<Boolean>> results = new ArrayList<>();
+            for (int i = 0; i < 400; i++) {
+                String key = String.format("%064d", i % 20);
+                results.add(executor.submit(() -> deliveryDao.insertBlock(delivery("all"), key, 1440)));
+            }
+            int stored = 0;
+            for (Future<Boolean> result : results) {
+                stored += result.get() ? 1 : 0;
+            }
+            assertThat(stored).isEqualTo(20);
+        }
+        assertThat(deliveryDao.insertBlock(delivery("all"), "0".repeat(64), 0)).isTrue();
+        jdbcClient.sql("UPDATE webhook_block_state SET last_event_at = last_event_at - INTERVAL '2 days'").update();
+        assertThat(deliveryDao.insertBlock(delivery("all"), "0".repeat(64), 1440)).isTrue();
+    }
+
+    private static NewDelivery delivery(String endpoint) {
+        return new NewDelivery(UUID.randomUUID(), endpoint, WebhookEventType.DANGER_BLOCKED, "{\"é\":1}");
+    }
+
+    private String status() {
+        return jdbcClient.sql("SELECT status || '/' || attempts FROM webhook_deliveries").query(String.class).single();
+    }
+
+    private void send() {
+        sender.sendPending("all", properties.endpoints().get("all"));
+    }
+
+    private void answer(int status) {
+        wireMock.stubFor(post(urlEqualTo("/hook/all")).willReturn(aResponse().withStatus(status).withHeader("Location", "/elsewhere")));
+    }
+
+    @Test
+    void aReceivedEventIsSentOnce() {
+        answer(204);
+        deliveryDao.insert(delivery("all"));
+
+        send();
+        send();
+
+        assertThat(status()).isEqualTo("SENT/1");
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/hook/all")).withHeader("Authorization", equalTo("Bearer hook-key"))
+                .withHeader("Content-Type", equalTo("application/json")).withRequestBody(equalTo("{\"é\":1}")));
+    }
+
+    @Test
+    void aTemporaryFailureIsRetriedUntilTheLastAttempt() {
+        answer(503);
+        deliveryDao.insert(delivery("all"));
+
+        for (int attempt = 1; attempt <= 9; attempt++) {
+            send();
+            assertThat(status()).isEqualTo("PENDING/" + attempt);
+            send();
+            assertThat(status()).as("not before its delay").isEqualTo("PENDING/" + attempt);
+            jdbcClient.sql("UPDATE webhook_deliveries SET next_attempt_at = CURRENT_TIMESTAMP").update();
+        }
+        send();
+
+        assertThat(status()).isEqualTo("FAILED/10");
+        assertThat(WebhookSender.RETRY_DELAYS.stream().reduce(Duration.ZERO, Duration::plus))
+                .isBetween(Duration.ofHours(23), Duration.ofHours(25));
+    }
+
+    @Test
+    void refusalsAndRedirectsAreFinal() {
+        for (int code : new int[] {413, 302}) {
+            jdbcClient.sql("DELETE FROM webhook_deliveries").update();
+            answer(code);
+            deliveryDao.insert(delivery("all"));
+            send();
+            assertThat(status()).isEqualTo("FAILED/1");
+        }
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/elsewhere")));
+    }
+
+    @Test
+    void anInternalHostIsRefusedEvenWithoutGlobalSsrfProtection() {
+        deliveryDao.insert(delivery("all"));
+        WebhookProperties.Endpoint strict = new WebhookProperties.Endpoint(
+                "http://localhost:" + wireMock.port() + "/hook/all", null, true, true, true, true, true, 0, false, false);
+
+        sender.sendPending("all", strict);
+
+        assertThat(status()).isEqualTo("PENDING/1");
+        wireMock.verify(0, postRequestedFor(urlEqualTo("/hook/all")));
+    }
+
+    @Test
+    void anInvalidApiKeyIsNotLeakedInTheError() {
+        deliveryDao.insert(delivery("all"));
+
+        sender.sendPending("all", new WebhookProperties.Endpoint("http://localhost:" + wireMock.port() + "/hook/all",
+                "top-secret\n", true, true, true, true, true, 0, true, false));
+
+        assertThat(jdbcClient.sql("SELECT last_error FROM webhook_deliveries").query(String.class).single())
+                .contains("api-key").doesNotContain("top-secret");
+    }
+
+    @Test
+    void reservedEventsAreTakenByOneInstanceAndReleasedWithTheLease() {
+        for (int i = 0; i < 30; i++) {
+            deliveryDao.insert(delivery("all"));
+        }
+        List<ClaimedDelivery> first = deliveryDao.claim("all", 20, Duration.ofMinutes(5));
+        List<ClaimedDelivery> second = deliveryDao.claim("all", 20, Duration.ofMinutes(5));
+
+        assertThat(first).hasSize(20);
+        assertThat(second).hasSize(10).doesNotContainAnyElementsOf(first);
+        jdbcClient.sql("UPDATE webhook_deliveries SET locked_until = locked_until - INTERVAL '10 minutes'").update();
+        assertThat(deliveryDao.claim("all", 50, Duration.ofMinutes(5))).hasSize(30).allMatch(d -> d.attempts() == 2);
+        // Its reservation expired : the first instance no longer decides.
+        deliveryDao.markSent(first.getFirst());
+        assertThat(jdbcClient.sql("SELECT count(*) FROM webhook_deliveries WHERE status = 'SENT'").query(Long.class).single()).isZero();
+    }
+
+    private void verdict(String service, String name, int minutesAgo) {
+        jdbcClient.sql("""
+                INSERT INTO external_validation_verdicts (service_name, package_name, ecosystem, package_version, reason, created_at)
+                VALUES (:service, :name, 'npm', '1.0.0', 'Malicious dependency', CURRENT_TIMESTAMP - make_interval(mins => :ago))
+                """).param("service", service).param("name", name).param("ago", minutesAgo).update();
+    }
+
+    @Test
+    void aVerdictGivenAfterTheDownloadIsReportedOnce() {
+        allowed("wh-late");
+        verdict("guardian", "wh-late", 2);
+        allowed("wh-too-recent");
+        verdict("guardian", "wh-too-recent", 0);
+        allowed("wh-informative");
+        verdict("informative", "wh-informative", 2);
+        verdict("guardian", "wh-never-allowed", 2);
+        allowed("wh-exempt");
+        policy("wh-exempt", "ALLOW");
+        verdict("guardian", "wh-exempt", 2);
+
+        lateVerdicts.reportLateVerdicts();
+        lateVerdicts.reportLateVerdicts();
+
+        assertThat(packageNames("all")).containsExactly("wh-late");
+        assertThat(packageNames("quiet")).containsExactly("wh-late");
+        JsonNode pkg = events("all").getFirst().path("packages").path(0);
+        assertThat(pkg.path("comment").asString()).isEqualTo(LateVerdictService.COMMENT);
+        assertThat(pkg.path("source").asString()).isEqualTo("EXTERNAL_VALIDATION");
+        assertThat(pkg.path("findings").path(0).path("provider").asString()).isEqualTo("guardian");
+        assertThat(pkg.path("findings").path(0).path("reason").asString()).isEqualTo("Malicious dependency");
+    }
+
+    @Test
+    void anExternalBlockNamesOnlyTheBlockingServices() throws Exception {
+        published("wh-ext", Instant.now().minus(90, ChronoUnit.DAYS), "{}");
+        verdict("guardian", "wh-ext", 2);
+        verdict("informative", "wh-ext", 2);
+
+        assertThat(download(tarball("wh-ext"))).isEqualTo(403);
+
+        JsonNode event = awaitEvent(1);
+        assertThat(event.path("eventType").asString()).isEqualTo("DANGER_BLOCKED");
+        assertThat(event.path("packages").path(0).path("findings").valueStream().map(f -> f.path("provider").asString()))
+                .containsExactly("guardian");
+    }
+
+    @Test
+    void oldRowsArePurged() {
+        deliveryDao.insert(delivery("all"));
+        deliveryDao.insert(delivery("all"));
+        jdbcClient.sql("UPDATE webhook_deliveries SET created_at = created_at - INTERVAL '31 days'"
+                + " WHERE id = (SELECT min(id) FROM webhook_deliveries)").update();
+
+        assertThat(deliveryDao.deleteOlderThanRetention()).isEqualTo(1);
+    }
+}

@@ -126,6 +126,15 @@ public final class Metrics {
     public static final String OUTCOME_RESPONSE = "RESPONSE";
     public static final String OUTCOME_SUSPENDED = "SUSPENDED";
 
+    // ---- Webhooks (service = name of the API in silicaproxy.webhooks.endpoints) ----
+    public static final String WEBHOOK_DELIVERIES_METRIC = "silicaproxy.webhook.deliveries";
+    public static final String WEBHOOK_BLOCKS_LOST_METRIC = "silicaproxy.webhook.blocks.lost";
+    public static final String WEBHOOK_BASELINE_METRIC = "silicaproxy.webhook.analysis.existing_cves";
+    public static final String WEBHOOK_ANALYSIS_METRIC = "silicaproxy.webhook.analysis";
+    public static final String RESULT_SENT = "SENT";
+    public static final String RESULT_RETRY = "RETRY";
+    public static final String RESULT_FAILED = "FAILED";
+
     // ---- SslMitmService ----
     public static final String CA_CERT_EXPIRY_METRIC = "silicaproxy.ssl.mitm.ca.seconds_until_expiry";
 }

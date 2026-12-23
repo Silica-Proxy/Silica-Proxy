@@ -231,8 +231,19 @@ public record SilicaProxyProperties(
         boolean securityApis,
         boolean externalGitRepositories,
         boolean internalGitRepository,
-        boolean externalValidation
-    ) {}
+        boolean externalValidation,
+        @DefaultValue("false") boolean webhooks
+    ) {
+        @ConstructorBinding
+        public CorporateProxyScopeProperties {
+            // canonical constructor, the one bound by Spring
+        }
+
+        public CorporateProxyScopeProperties(boolean registries, boolean securityApis, boolean externalGitRepositories,
+                boolean internalGitRepository, boolean externalValidation) {
+            this(registries, securityApis, externalGitRepositories, internalGitRepository, externalValidation, false);
+        }
+    }
 
     // Persistence of MITM CA between restarts. If caKeystorePath is not empty, the CA is 
     // loaded from existing PKCS12 keystore (or created and saved at first startup). 
