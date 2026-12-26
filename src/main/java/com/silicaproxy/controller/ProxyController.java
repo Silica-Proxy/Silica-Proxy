@@ -37,6 +37,7 @@ import com.silicaproxy.service.interception.ChecksumVerifyingRelay.ChecksumMisma
 import com.silicaproxy.service.interception.ClientIdentityResolver;
 import com.silicaproxy.service.interception.ParsedPackage;
 import com.silicaproxy.service.interception.ResponseIdentificationService;
+import com.silicaproxy.service.webhook.BlockEventService;
 import com.silicaproxy.service.interception.ResponseIdentificationService.ResponseIdentification;
 import com.silicaproxy.service.interception.ResponseIdentificationService.ThrottledException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -103,6 +104,14 @@ public class ProxyController {
     private final int externalValidationRetryAfterSeconds;
     // Applies the blocks, or only records them (observation mode).
     private final EnforcementService enforcement;
+    // Told about every block answered to a client (webhook events).
+    private final BlockListener blockListener;
+
+    /** Notified of a block that was applied : must neither throw nor wait. */
+    @FunctionalInterface
+    interface BlockListener {
+        void blocked(DecisionResult decision, ParsedPackage pkg, String url);
+    }
 
     public ProxyController(
             SecurityService securityService,
@@ -117,7 +126,8 @@ public class ProxyController {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, ClientIdentityResolver.untrusting(),
                 UpstreamThrottle.standalone(),
-                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS, EnforcementService.enforcing());
+                SilicaProxyProperties.ExternalValidationProperties.DEFAULT_RETRY_AFTER_SECONDS, EnforcementService.enforcing(),
+                (decision, pkg, url) -> { });
     }
 
     @Autowired
@@ -134,10 +144,11 @@ public class ProxyController {
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
             SilicaProxyProperties properties,
-            EnforcementService enforcement) {
+            EnforcementService enforcement,
+            BlockEventService blockEvents) {
         this(securityService, auditLogService, proxyStreamClient, packageIdentification, npmPackumentIndex,
                 httpsUpgradePolicy, responseIdentification, metrics, objectMapper, clientIdentityResolver,
-                upstreamThrottle, properties.externalValidation().retryAfterSeconds(), enforcement);
+                upstreamThrottle, properties.externalValidation().retryAfterSeconds(), enforcement, blockEvents::blocked);
     }
 
     ProxyController(
@@ -153,7 +164,8 @@ public class ProxyController {
             ClientIdentityResolver clientIdentityResolver,
             UpstreamThrottle upstreamThrottle,
             int externalValidationRetryAfterSeconds,
-            EnforcementService enforcement) {
+            EnforcementService enforcement,
+            BlockListener blockListener) {
         this.securityService = securityService;
         this.auditLogService = auditLogService;
         this.proxyStreamClient = proxyStreamClient;
@@ -167,6 +179,7 @@ public class ProxyController {
         this.upstreamThrottle = upstreamThrottle;
         this.externalValidationRetryAfterSeconds = externalValidationRetryAfterSeconds;
         this.enforcement = enforcement;
+        this.blockListener = blockListener;
     }
 
     @GetMapping("/**")
@@ -283,6 +296,7 @@ public class ProxyController {
         if (decision.isBlocked()) {
             LOG.warn("Request BLOCKED for {}/{} (ecosystem={}, step={}) : {}",
                     packageName, version, ecosystem, decision.sourceType(), decision.reason());
+            blockListener.blocked(decision, pkg, fullUrl);
             sendProblemDetail(response, packageName, version, ecosystem, decision);
             return true;
         }

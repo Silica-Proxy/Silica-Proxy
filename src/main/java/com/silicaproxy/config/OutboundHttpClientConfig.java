@@ -59,6 +59,12 @@ public class OutboundHttpClientConfig {
         return buildHttpClient(properties.corporateProxy().scope().externalValidation());
     }
 
+    // Redirects are not followed (HttpClient default) : the target of a redirect is not SSRF-checked.
+    @Bean
+    public HttpClient webhookHttpClient() {
+        return buildHttpClient(properties.corporateProxy().scope().webhooks());
+    }
+
     private ClientHttpRequestFactory buildRequestFactory(boolean scopeEnabled, Duration readTimeout) {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(buildHttpClient(scopeEnabled));
         factory.setReadTimeout(readTimeout);

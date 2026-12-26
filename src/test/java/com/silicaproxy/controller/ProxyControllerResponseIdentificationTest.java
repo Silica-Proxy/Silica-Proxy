@@ -223,7 +223,7 @@ class ProxyControllerResponseIdentificationTest {
                 mock(NpmPackumentIndex.class), HttpsUpgradePolicy.upgradeAll(), responseIdentification,
                 new ProxyControllerMetrics(meterRegistry), new JsonMapper(),
                 com.silicaproxy.service.interception.ClientIdentityResolver.untrusting(),
-                com.silicaproxy.dao.client.UpstreamThrottle.standalone(), 30, observing);
+                com.silicaproxy.dao.client.UpstreamThrottle.standalone(), 30, observing, (decision, pkg, url) -> { });
     }
 
     @Test

@@ -2,7 +2,7 @@
   "title": "SilicaProxy Overview",
   "uid": "silicaproxy-overview",
   "schemaVersion": 39,
-  "version": 4,
+  "version": 5,
   "editable": true,
   "timezone": "browser",
   "time": { "from": "now-6h", "to": "now" },
@@ -768,6 +768,109 @@
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sum by (outcome) (rate(silicaproxy_service_auditlog_writes_total{job=\"silicaproxy\", instance=~\"$instance\"}[5m]))",
           "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "title": "Webhooks",
+      "type": "row",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 114 },
+      "panels": []
+    },
+    {
+      "id": 70,
+      "title": "Webhook Calls by Result",
+      "description": "FAILED (given up) and EXPIRED (purged before being received) are lost events: both should stay at 0. RETRY means an API is down or slow.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 115 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (service, result) (rate(silicaproxy_webhook_deliveries_total{job=\"silicaproxy\", instance=~\"$instance\"}[5m]))",
+          "legendFormat": "{{service}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 71,
+      "title": "Webhook Events Pending",
+      "description": "Events not received yet, by API. \"(removed)\": an API that is no longer configured, its events are never sent.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 115 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max by (service) (silicaproxy_webhook_pending{job=\"silicaproxy\", instance=~\"$instance\"})",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 72,
+      "title": "Oldest Pending Webhook Event",
+      "description": "Grows as long as an API does not receive its events, long before they are given up (about 24 hours).",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 123 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max by (service) (silicaproxy_webhook_pending_oldest_age_seconds{job=\"silicaproxy\", instance=~\"$instance\"})",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 73,
+      "title": "Webhook Call Duration (p95)",
+      "description": "Calls are given up after 10 seconds.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 123 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "max by (service) (silicaproxy_webhook_call_seconds{job=\"silicaproxy\", instance=~\"$instance\", quantile=\"0.95\"})",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 74,
+      "title": "Already-Downloaded Checks & Block Events (1h)",
+      "description": "FAILURE: the check of the packages already downloaded fails, nothing dangerous is reported. Lost blocks: queue full or database error.",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 123 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum by (type, outcome) (increase(silicaproxy_webhook_analysis_runs_total{job=\"silicaproxy\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "{{type}} {{outcome}}"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(silicaproxy_webhook_blocks_lost_total{job=\"silicaproxy\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "blocks lost"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(silicaproxy_webhook_blocks_queued{job=\"silicaproxy\", instance=~\"$instance\"})",
+          "legendFormat": "blocks queued"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "sum(increase(silicaproxy_webhook_late_verdicts_total{job=\"silicaproxy\", instance=~\"$instance\"}[1h]))",
+          "legendFormat": "late verdicts"
         }
       ]
     }

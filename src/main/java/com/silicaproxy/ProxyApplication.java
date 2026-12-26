@@ -26,6 +26,7 @@ import com.silicaproxy.properties.ResponseIdentificationProperties;
 import com.silicaproxy.properties.AdminApiProperties;
 import com.silicaproxy.properties.SilicaProxyProperties;
 import com.silicaproxy.properties.UpstreamThrottleProperties;
+import com.silicaproxy.properties.WebhookProperties;
 
 /**
  * Spring Boot entry point of ArtifactSentry. Executed once at process startup
@@ -33,7 +34,8 @@ import com.silicaproxy.properties.UpstreamThrottleProperties;
  * (internal port) and, via {@code LoomProxyServer}, the TCP server of the external public port.
  */
 @SpringBootApplication
-@EnableConfigurationProperties({SilicaProxyProperties.class, AdminApiProperties.class, NpmPackumentIndexProperties.class,
+@EnableConfigurationProperties({SilicaProxyProperties.class, AdminApiProperties.class, WebhookProperties.class,
+         NpmPackumentIndexProperties.class,
         ResponseIdentificationProperties.class, UpstreamThrottleProperties.class, EnforcementProperties.class})
 public class ProxyApplication {
 

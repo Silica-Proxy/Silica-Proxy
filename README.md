@@ -172,6 +172,7 @@ Production setup (`docker run`, several instances, JAR, memory): [Deployment](do
 | The decision pipeline, fail-open / fail-closed, upstream rate limiting, vulnerability sources, live API fallback | [How it works](docs/how-it-works.md) |
 | Age-based quarantine and deprecation checks, publication date resolution | [Quarantine](docs/quarantine.md) |
 | Plugging in an SBOM scanner, licence checker or proprietary scanner (sync or async) | [External validation](docs/external-validation.md) |
+| Being told when a package already downloaded turns out to be dangerous, or when a download is blocked | [Webhooks](docs/webhooks.md) |
 | How npm, PyPI and Maven downloads are identified | [Package identification](docs/package-identification.md) |
 | Every configuration property and environment variable | [Configuration](docs/configuration.md) |
 | REST endpoints, authentication, blocked-response format and `step` values | [API](docs/api.md) |

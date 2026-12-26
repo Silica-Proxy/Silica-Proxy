@@ -17,15 +17,22 @@
 
 package com.silicaproxy.dao.policy;
 
+import com.silicaproxy.model.dto.AdvisoryCandidate;
 import com.silicaproxy.model.dto.DecisionResult;
+import com.silicaproxy.model.dto.DecisionSource;
+import com.silicaproxy.model.dto.PackageVersion;
 import com.silicaproxy.model.dto.RangeCandidate;
 import com.silicaproxy.model.dto.SeverityThreshold;
+import com.silicaproxy.model.dto.Verdict;
 import com.silicaproxy.model.entity.SeverityMapping;
 import org.jspecify.annotations.NullMarked;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import io.micrometer.core.annotation.Timed;
 
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -61,6 +68,35 @@ public class DecisionDao {
         return "(" + idColumn + " LIKE 'MAL-%' OR " + sourceColumn + " = 'OPENSSF')";
     }
 
+    private static final String CHECKED_PACKAGE = """
+            WITH checked_package AS (
+                SELECT 
+                    :packageName::varchar AS p_name, 
+                    :packageVersion::varchar AS p_version, 
+                    :ecosystem::varchar AS p_ecosystem
+            )
+            """;
+
+    // Anomalies that block checked_package, shared by evaluateDecision and findAdvisoryCandidates.
+    private static final String ANOMALY_MATCH = """
+
+            -- Same threshold as PUBLIC_VULN, on the anomaly's own score or, when it has none,
+            -- on the (possibly inherited) score of its advisory ; malwares bypass it.
+            FROM vulnerability_ingestion_anomalies anomaly
+            CROSS JOIN checked_package
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(anomaly.cvss_score, MAX(COALESCE(pv.cvss_score, pv.inherited_cvss_score))) AS score
+                FROM public_vulnerabilities pv
+                WHERE pv.id = anomaly.vulnerability_id
+            ) advisory
+            WHERE suspicious_version = p_name || '@' || p_version
+              AND (""" + malwarePredicate("anomaly.vulnerability_id", "anomaly.source") + """
+
+                   OR advisory.score > :maxAllowedCvss::numeric
+                   OR advisory.score >= :severityFloor::numeric
+                   OR (:blockUnknown::boolean AND advisory.score IS NULL))
+            """;
+
     private final JdbcClient jdbcClient;
 
     public DecisionDao(JdbcClient jdbcClient) {
@@ -85,13 +121,7 @@ public class DecisionDao {
             String ecosystem,
             SeverityThreshold threshold) {
         
-        String sql = """
-            WITH checked_package AS (
-                SELECT 
-                    :packageName::varchar AS p_name, 
-                    :packageVersion::varchar AS p_version, 
-                    :ecosystem::varchar AS p_ecosystem
-            )
+        String sql = CHECKED_PACKAGE + """
             SELECT source_type AS "sourceType", result, reason FROM (
                 -- PRIORITY 1 : Company allow or block rules (company_policies)
                 -- package_name may itself be a '*' wildcard pattern (e.g. "@Toto/Titi*"), but
@@ -157,21 +187,7 @@ public class DecisionDao {
                        'BLOCK' AS result,
                        'Data-quality anomaly during OSV ingestion: this exact package/version was '
                        || 'listed as affected inside advisory ' || vulnerability_id AS reason
-                -- Same threshold as PUBLIC_VULN, on the anomaly's own score or, when it has none,
-                -- on the (possibly inherited) score of its advisory ; malwares bypass it.
-                FROM vulnerability_ingestion_anomalies anomaly
-                CROSS JOIN checked_package
-                CROSS JOIN LATERAL (
-                    SELECT COALESCE(anomaly.cvss_score, MAX(COALESCE(pv.cvss_score, pv.inherited_cvss_score))) AS score
-                    FROM public_vulnerabilities pv
-                    WHERE pv.id = anomaly.vulnerability_id
-                ) advisory
-                WHERE suspicious_version = p_name || '@' || p_version
-                  AND (""" + malwarePredicate("anomaly.vulnerability_id", "anomaly.source") + """
-
-                       OR advisory.score > :maxAllowedCvss::numeric
-                       OR advisory.score >= :severityFloor::numeric
-                       OR (:blockUnknown::boolean AND advisory.score IS NULL))
+                """ + ANOMALY_MATCH + """
 
                 UNION ALL
 
@@ -203,7 +219,8 @@ public class DecisionDao {
                 .param("maxAllowedCvss", threshold.maxAllowedCvss())
                 .param("severityFloor", threshold.severityFloor())
                 .param("blockUnknown", threshold.blockUnknown())
-                .query(DecisionResult.class)
+                .query((rs, rowNum) -> new DecisionResult(DecisionSource.valueOf(rs.getString("sourceType")),
+                        Verdict.valueOf(rs.getString("result")), rs.getString("reason")))
                 .optional();
     }
 
@@ -227,6 +244,99 @@ public class DecisionDao {
                 .param("severityFloor", threshold.severityFloor())
                 .param("blockUnknown", threshold.blockUnknown())
                 .query(RangeCandidate.class)
+                .list();
+    }
+
+    /**
+     * Every advisory over the threshold that names one of the packages, where {@link #evaluateDecision} keeps only
+     * one : read once per package, with the versions it lists among {@code versions}. Its ranges are still to be
+     * evaluated for the others.
+     */
+    @Timed(value = "silicaproxy.dao.decision.findadvisorycandidates",
+            description = "Duration of listing every blocking advisory of a batch of package versions",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
+    public List<AdvisoryCandidate> findAdvisoryCandidates(String ecosystem, List<PackageVersion> versions,
+            SeverityThreshold threshold) {
+        return jdbcClient.sql("""
+                WITH checked_package AS (
+                    SELECT p_name, p_version
+                    FROM unnest(CAST(:names AS text[]), CAST(:versions AS text[])) AS p(p_name, p_version)
+                ), checked_name AS (
+                    SELECT p_name, array_agg(p_version) AS p_versions FROM checked_package GROUP BY p_name
+                )
+                SELECT p_name, id, source, summary, COALESCE(cvss_score, inherited_cvss_score) AS cvss,
+                       """ + malwarePredicate("id", "source") + """
+                       AS malware, FALSE AS anomaly, related_ids::text AS related, matched.versions AS matched,
+                       affected_ranges::text AS ranges
+                FROM checked_name
+                JOIN public_vulnerabilities ON package_name = p_name AND ecosystem = :ecosystem
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(array_agg(v), '{}') AS versions FROM unnest(p_versions) AS v
+                    WHERE affected_versions @> jsonb_build_array(v)
+                ) matched
+                WHERE (matched.versions <> '{}' OR affected_ranges <> '[]'::jsonb)
+                  AND """ + SEVERITY_PREDICATE + """
+
+                UNION ALL
+
+                SELECT p_name, anomaly.vulnerability_id, anomaly.source, NULL, advisory.score,
+                       """ + malwarePredicate("anomaly.vulnerability_id", "anomaly.source") + """
+                       , TRUE, '[]', ARRAY[p_version], '[]'
+                """ + ANOMALY_MATCH)
+                .param("names", versions.stream().map(PackageVersion::packageName).toArray(String[]::new))
+                .param("versions", versions.stream().map(PackageVersion::packageVersion).toArray(String[]::new))
+                .param("ecosystem", ecosystem)
+                .param("maxAllowedCvss", threshold.maxAllowedCvss())
+                .param("severityFloor", threshold.severityFloor())
+                .param("blockUnknown", threshold.blockUnknown())
+                .query((rs, rowNum) -> {
+                    BigDecimal cvss = rs.getBigDecimal("cvss");
+                    return new AdvisoryCandidate(rs.getString("p_name"), rs.getString("id"), rs.getString("source"),
+                            rs.getString("summary"), cvss == null ? null : cvss.doubleValue(), rs.getBoolean("malware"),
+                            rs.getBoolean("anomaly"), rs.getString("related"),
+                            List.of((String[]) rs.getArray("matched").getArray()), rs.getString("ranges"));
+                })
+                .list();
+    }
+
+    /**
+     * Versions allowed since {@code since} whose package has an advisory over the threshold : a superset of the
+     * dangerous ones, the version ranges are not evaluated here.
+     */
+    @Timed(value = "silicaproxy.dao.decision.findallowedversionstocheck",
+            description = "Duration of matching the allowed downloads with the advisories",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
+    public List<PackageVersion> findAllowedVersionsToCheck(String ecosystem, Instant since, SeverityThreshold threshold,
+            boolean malwareOnly) {
+        return jdbcClient.sql("""
+                WITH allowed AS (
+                    SELECT DISTINCT ecosystem, package_name, package_version
+                    FROM proxy_audit_logs
+                    WHERE timestamp >= :since AND verdict = 'ALLOW' AND ecosystem = :ecosystem
+                )
+                SELECT a.ecosystem, a.package_name, a.package_version
+                FROM allowed a
+                WHERE EXISTS (
+                    SELECT 1 FROM public_vulnerabilities
+                    WHERE package_name = a.package_name AND ecosystem = a.ecosystem
+                      AND (affected_versions @> jsonb_build_array(a.package_version) OR affected_ranges <> '[]'::jsonb)
+                      AND (NOT :malwareOnly OR """ + malwarePredicate("id", "source") + """
+                      )
+                      AND """ + SEVERITY_PREDICATE + """
+                )
+                OR EXISTS (
+                    SELECT 1 FROM vulnerability_ingestion_anomalies
+                    WHERE suspicious_version = a.package_name || '@' || a.package_version
+                )
+                ORDER BY a.package_name, a.package_version
+                """)
+                .param("since", Timestamp.from(since))
+                .param("ecosystem", ecosystem)
+                .param("malwareOnly", malwareOnly)
+                .param("maxAllowedCvss", threshold.maxAllowedCvss())
+                .param("severityFloor", threshold.severityFloor())
+                .param("blockUnknown", threshold.blockUnknown())
+                .query(PackageVersion.class)
                 .list();
     }
 }

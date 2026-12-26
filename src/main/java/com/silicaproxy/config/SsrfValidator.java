@@ -42,9 +42,25 @@ public class SsrfValidator {
     }
 
     public void validateUrl(String urlString) {
-        if (!enabled) {
-            return;
+        if (enabled) {
+            validatePublicHost(urlString);
         }
+    }
+
+    /** Same check whatever {@code ssrf-protection.enabled} : used by the webhooks, which have their own opt-out. */
+    public static void validatePublicHost(String urlString) {
+        validatePublicHost(urlString, false);
+    }
+
+    /**
+     * Same check for a call that goes through the corporate proxy : a host this machine cannot resolve is
+     * accepted, since the proxy is the one that resolves it. One that resolves to an internal address is not.
+     */
+    public static void validatePublicHostBehindProxy(String urlString) {
+        validatePublicHost(urlString, true);
+    }
+
+    private static void validatePublicHost(String urlString, boolean unresolvedAccepted) {
         URI uri = URI.create(urlString);
         String host = uri.getHost();
 
@@ -57,16 +73,14 @@ public class SsrfValidator {
         try {
             InetAddress[] addresses = InetAddress.getAllByName(host);
             for (InetAddress address : addresses) {
-                if (address.isLoopbackAddress()
-                        || address.isLinkLocalAddress()
-                        || address.isAnyLocalAddress()
-                        || address.isSiteLocalAddress()
-                        || isUniqueLocalIpv6(address)
-                        || isCarrierGradeNat(address)) {
+                if (isInternal(address)) {
                     throw new SecurityException("SSRF Blocked: The IP address " + address.getHostAddress() + " is restricted.");
                 }
             }
         } catch (UnknownHostException e) {
+            if (unresolvedAccepted) {
+                return;
+            }
             // Fail closed rather than silently letting an unresolvable host through: this is a
             // security control, and a host that can't be resolved right now (registered by an
             // attacker to appear only during a later, separate lookup, or genuinely misconfigured)
@@ -75,9 +89,19 @@ public class SsrfValidator {
         }
     }
 
+    /** Loopback, link-local, private, unique local IPv6 or carrier-grade NAT address. */
+    public static boolean isInternal(InetAddress address) {
+        return address.isLoopbackAddress()
+                || address.isLinkLocalAddress()
+                || address.isAnyLocalAddress()
+                || address.isSiteLocalAddress()
+                || isUniqueLocalIpv6(address)
+                || isCarrierGradeNat(address);
+    }
+
     // fc00::/7 (RFC 4193 Unique Local Address) : InetAddress.isSiteLocalAddress() only covers
     // the deprecated fec0::/10 range for IPv6, not the modern ULA range actually used today.
-    private boolean isUniqueLocalIpv6(InetAddress address) {
+    private static boolean isUniqueLocalIpv6(InetAddress address) {
         if (!(address instanceof Inet6Address)) {
             return false;
         }
@@ -86,7 +110,7 @@ public class SsrfValidator {
 
     // 100.64.0.0/10 (RFC 6598 Carrier-Grade NAT / Shared Address Space) : not covered by any
     // InetAddress built-in predicate, but routable to internal infrastructure behind a CGN.
-    private boolean isCarrierGradeNat(InetAddress address) {
+    private static boolean isCarrierGradeNat(InetAddress address) {
         if (!(address instanceof Inet4Address)) {
             return false;
         }
