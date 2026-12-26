@@ -50,6 +50,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Block events from the download to the call, late verdicts, and sending. */
@@ -76,6 +77,8 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
     @DynamicPropertySource
     static void scanner(DynamicPropertyRegistry registry) {
         registry.add("silicaproxy.npm-packument-index.unidentified-tarball-action", () -> "BLOCK");
+        registry.add("silicaproxy.quarantine.unknown-version-action", () -> "BLOCK");
+        registry.add("silicaproxy.api-fallback.deps-dev.enabled", () -> "true");
         registry.add("silicaproxy.external-validation.callback-base-url", () -> "http://localhost:0");
         for (String name : List.of("guardian", "informative")) {
             String prefix = "silicaproxy.external-validation.services." + name + ".";
@@ -184,6 +187,51 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
     }
 
     @Test
+    void aVersionUnknownToTheRegistryIsUnverified() throws Exception {
+        wireMock.stubFor(get(urlEqualTo("/wh-unknown")).willReturn(aResponse().withHeader("Content-Type", "application/json")
+                .withBody("{\"time\": {\"2.0.0\": \"2020-01-01T00:00:00Z\"}, \"versions\": {\"2.0.0\": {}}}")));
+
+        assertThat(download(tarball("wh-unknown"))).isEqualTo(403);
+
+        JsonNode event = awaitEvent(1);
+        assertThat(event.path("eventType").asString()).isEqualTo("UNVERIFIED_BLOCKED");
+        assertThat(event.path("packages").path(0).path("name").asString()).isEqualTo("wh-unknown");
+        assertThat(finding(event, 0).path("type").asString()).isEqualTo("UNKNOWN_VERSION");
+    }
+
+    @Test
+    void aVulnerabilityFoundOnDepsDevIsReported() throws Exception {
+        published("wh-depsdev", Instant.now().minus(90, ChronoUnit.DAYS), "{}");
+        wireMock.stubFor(post(urlEqualTo("/scan")).willReturn(aResponse().withStatus(202).withBody("{\"verdict\": \"ALLOWED\"}")));
+        // deps.dev is only asked when OSV does not answer.
+        wireMock.stubFor(post(urlEqualTo("/v1/query")).willReturn(aResponse().withStatus(500)));
+        wireMock.stubFor(get(urlPathMatching("/depsdev/v3/systems/.*/packages/wh-depsdev/versions/1.0.0")).willReturn(aResponse()
+                .withHeader("Content-Type", "application/json").withBody("{\"advisoryKeys\": [{\"id\": \"GHSA-dd\"}]}")));
+
+        assertThat(download(tarball("wh-depsdev"))).isEqualTo(403);
+
+        JsonNode event = awaitEvent(1);
+        assertThat(event.path("eventType").asString()).isEqualTo("DANGER_BLOCKED");
+        assertThat(event.path("packages").path(0).path("source").asString()).isEqualTo("DEPS_DEV");
+        assertThat(finding(event, 0).path("id").asString()).isEqualTo("GHSA-dd");
+        assertThat(finding(event, 0).path("provider").asString()).isEqualTo("deps.dev");
+        assertThat(finding(event, 0).path("cvss").isNull()).isTrue();
+    }
+
+    @Test
+    void aTemporaryBlockRaisesNoEvent() throws Exception {
+        wireMock.stubFor(get(urlEqualTo("/wh-throttled")).willReturn(aResponse().withStatus(429)));
+        assertThat(download(tarball("wh-throttled"))).isEqualTo(429);
+
+        // Stored after it : the only event proves that the first block raised none.
+        policy("wh-after", "BLOCK");
+        assertThat(download(tarball("wh-after"))).isEqualTo(403);
+        awaitEvent(1);
+
+        assertThat(packageNames("all")).containsExactly("wh-after");
+    }
+
+    @Test
     void anUnidentifiedPackageHasNoNameAndIsKeyedByItsUrl() throws Exception {
         assertThat(download("http://files.example.com/opaque/one.tgz?t=1")).isEqualTo(403);
         JsonNode event = awaitEvent(1);
@@ -242,6 +290,25 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
         assertThat(status()).isEqualTo("SENT/1");
         wireMock.verify(1, postRequestedFor(urlEqualTo("/hook/all")).withHeader("Authorization", equalTo("Bearer hook-key"))
                 .withHeader("Content-Type", equalTo("application/json")).withRequestBody(equalTo("{\"é\":1}")));
+    }
+
+    @Test
+    void theScheduledRunSendsToEveryApiEvenWhenOneIsDown() throws Exception {
+        answer(503);
+        wireMock.stubFor(post(urlEqualTo("/hook/quiet")).willReturn(aResponse().withStatus(200)));
+        deliveryDao.insert(delivery("all"));
+        deliveryDao.insert(delivery("quiet"));
+
+        sender.sendPending();
+
+        String sql = "SELECT endpoint || '/' || status || '/' || attempts FROM webhook_deliveries ORDER BY endpoint";
+        List<String> expected = List.of("all/PENDING/1", "quiet/SENT/1");
+        // last_error is written once the answer is known.
+        String done = "SELECT count(*) FROM webhook_deliveries WHERE status = 'SENT' OR last_error IS NOT NULL";
+        for (int i = 0; i < 100 && jdbcClient.sql(done).query(Long.class).single() < 2; i++) {
+            Thread.sleep(50);
+        }
+        assertThat(jdbcClient.sql(sql).query(String.class).list()).isEqualTo(expected);
     }
 
     @Test

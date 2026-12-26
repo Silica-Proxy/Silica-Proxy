@@ -16,24 +16,34 @@
 
 package com.silicaproxy.service.webhook;
 
+import com.silicaproxy.dao.audit.PartitionMaintenanceDao;
+import com.silicaproxy.dao.sync.SyncStatusDao;
+import com.silicaproxy.dao.webhook.WebhookAnalysisDao;
 import com.silicaproxy.model.dto.BlockingAdvisory;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.SeverityThreshold;
 import com.silicaproxy.service.decision.LocalDecisionEvaluator;
 import com.silicaproxy.service.decision.SeverityPolicy;
 import com.silicaproxy.service.vulnerability.VulnerabilitySyncScheduler;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
 
@@ -47,6 +57,18 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
 
     @Autowired
     private SeverityPolicy severityPolicy;
+
+    @Autowired
+    private PartitionMaintenanceDao partitions;
+
+    @Autowired
+    private AlreadyDownloadedReporter reporter;
+
+    @Autowired
+    private WebhookAnalysisDao analysisDao;
+
+    @Autowired
+    private TransactionTemplate transaction;
 
     @BeforeEach
     void idle() {
@@ -80,7 +102,7 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
     @Test
     void aNewAdvisoryOnADownloadedPackageIsReportedOnce() {
         baseline();
-        Instant first = Instant.now().minus(Duration.ofHours(2)).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        Instant first = Instant.now().minus(Duration.ofHours(2)).truncatedTo(ChronoUnit.MILLIS);
         audited("left", "ALLOW", "https://r/left.pom?t=1", first);
         audited("left", "ALLOW", "https://r/left.jar?t=1", first.plusSeconds(1));
         audited("left", "ALLOW", "https://r/left.pom?t=2", first.plusSeconds(2));
@@ -188,7 +210,7 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
     }
 
     @Test
-    void ignoresAllowedByRuleUnderThresholdOutOfRangeAndOutOfWindow() {
+    void ignoresAllowedByRuleUnderThresholdOutOfRangeAndObserved() {
         baseline();
         for (String name : List.of("ruled", "minor", "fixed", "observed")) {
             if (!"observed".equals(name)) {
@@ -223,6 +245,87 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
         JsonNode pkg = events("all").getFirst().path("packages").path(0);
         assertThat(pkg.path("source").asString()).isEqualTo("PUBLIC_VULN_MALWARE");
         assertThat(pkg.path("findings").path(0).path("type").asString()).isEqualTo("ADVISORY_ANOMALY");
+    }
+
+    @Test
+    void onlyTheDownloadsOfTheWindowCount() {
+        baseline();
+        Instant tooOld = Instant.now().minus(Duration.ofDays(91));
+        Instant oldest = Instant.now().minus(Duration.ofDays(89)).truncatedTo(ChronoUnit.MILLIS);
+        for (Instant at : List.of(tooOld, oldest)) {
+            partitions.ensureMonthlyPartitionExists("proxy_audit_logs", YearMonth.from(at.atZone(ZoneOffset.UTC)));
+        }
+        audited("before", "ALLOW", "https://r/before.tgz", tooOld);
+        audited("both", "ALLOW", "https://r/old-url.tgz", tooOld);
+        audited("both", "ALLOW", "https://r/both.tgz", oldest);
+        advisory("MAL-w1", "before", null);
+        advisory("MAL-w2", "both", null);
+        syncEnded();
+
+        service.analyseIfDue();
+
+        assertThat(packageNames("all")).containsExactly("both");
+        JsonNode pkg = events("all").getFirst().path("packages").path(0);
+        assertThat(pkg.path("urls").valueStream().map(JsonNode::asString)).containsExactly("https://r/both.tgz");
+        assertThat(pkg.path("downloads").path("requestCount").asInt()).isEqualTo(1);
+        assertThat(Instant.parse(pkg.path("downloads").path("firstAllowedAt").asString())).isEqualTo(oldest);
+    }
+
+    @Test
+    void mavenRangesAndPypiVersionListsAreChecked() {
+        baseline();
+        String log4j = "org.apache.logging.log4j:log4j-core";
+        allowedVersion("maven", log4j, "2.14.1");
+        allowedVersion("maven", log4j, "2.15.0");
+        allowedVersion("pypi", "requests", "2.0rc1");
+        allowedVersion("pypi", "requests", "2.0");
+        ecosystemAdvisory("GHSA-mvn", "maven", log4j, "[]",
+                "[{\"type\":\"ECOSYSTEM\",\"events\":[{\"introduced\":\"0\"},{\"fixed\":\"2.15.0\"}]}]");
+        // PyPI advisories list their versions : bounded ranges are not evaluated for this ecosystem.
+        ecosystemAdvisory("PYSEC-1", "pypi", "requests", "[\"2.0rc1\"]", "[]");
+        syncEnded();
+
+        service.analyseIfDue();
+
+        assertThat(events("all").stream().flatMap(e -> e.path("packages").valueStream())
+                .map(p -> p.path("ecosystem").asString() + " " + p.path("name").asString() + " " + p.path("version").asString()))
+                .containsExactlyInAnyOrder("maven " + log4j + " 2.14.1", "pypi requests 2.0rc1");
+    }
+
+    private void allowedVersion(String ecosystem, String name, String version) {
+        jdbcClient.sql("""
+                INSERT INTO proxy_audit_logs (package_name, package_version, ecosystem, decision_source, verdict,
+                                              execution_time_ms, full_url)
+                VALUES (:name, :version, :ecosystem, 'DEFAULT', 'ALLOW', 1, 'https://r/file')
+                """).param("name", name).param("version", version).param("ecosystem", ecosystem).update();
+    }
+
+    private void ecosystemAdvisory(String id, String ecosystem, String name, String versions, String ranges) {
+        jdbcClient.sql("""
+                INSERT INTO public_vulnerabilities (id, source, package_name, ecosystem, summary, affected_versions,
+                                                    affected_ranges, cvss_score)
+                VALUES (:id, 'OSV', :name, :ecosystem, 's', :versions::jsonb, :ranges::jsonb, 9.9)
+                """).param("id", id).param("name", name).param("ecosystem", ecosystem)
+                .param("versions", versions).param("ranges", ranges).update();
+    }
+
+    @Test
+    void anAnalysisOvertakenByAnIngestionIsDroppedThenDoneAgain() {
+        baseline();
+        allowed("evil");
+        advisory("MAL-1", "evil", null);
+        syncEnded();
+        SyncStatusDao startsMeanwhile = mock(SyncStatusDao.class);
+        // Idle when the analysis starts, running when it ends.
+        when(startsMeanwhile.countRunningUnderLock(NIGHTLY)).thenReturn(0L, 1L);
+
+        new RetroactiveAnalysisService(reporter, analysisDao, startsMeanwhile, evaluator, severityPolicy, transaction,
+                new SimpleMeterRegistry()).analyseIfDue();
+        assertThat(events("all")).isEmpty();
+        assertThat(jdbcClient.sql("SELECT count(*) FROM webhook_reported_advisories").query(Long.class).single()).isZero();
+
+        service.analyseIfDue();
+        assertThat(packageNames("all")).containsExactly("evil");
     }
 
     // The analysis must find a version dangerous exactly when a download would be blocked.
