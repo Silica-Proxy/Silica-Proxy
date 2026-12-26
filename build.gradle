@@ -4,7 +4,7 @@ plugins {
 	id 'checkstyle'
 	id 'pmd'
 	id 'com.github.spotbugs' version '6.5.15'
-	id 'org.springframework.boot' version '4.2.0'
+	id 'org.springframework.boot' version '4.2.1'
 	id 'io.spring.dependency-management' version '1.1.7'
 }
 
@@ -37,7 +37,7 @@ dependencies {
 	implementation 'org.postgresql:postgresql'
 	
 	// ShedLock
-	implementation 'net.javacrumbs.shedlock:shedlock-spring:7.12.0'
+	implementation 'net.javacrumbs.shedlock:shedlock-spring:7.13.0'
 	implementation 'net.javacrumbs.shedlock:shedlock-provider-jdbc-template:7.13.0'
 	
 	// JSpecify
