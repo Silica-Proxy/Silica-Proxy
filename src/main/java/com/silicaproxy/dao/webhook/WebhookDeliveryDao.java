@@ -24,7 +24,9 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** Events to send ({@code webhook_deliveries}) and last block sent per package ({@code webhook_block_state}). */
 @Repository
@@ -32,7 +34,7 @@ import java.util.UUID;
 public class WebhookDeliveryDao {
 
     // Also the retention of webhook_block_state : repeat-blocked-after-minutes cannot exceed it.
-    static final int RETENTION_DAYS = 30;
+    public static final int RETENTION_DAYS = 30;
 
     private final JdbcClient jdbcClient;
 
@@ -113,6 +115,34 @@ public class WebhookDeliveryDao {
                 .list();
     }
 
+    /** Gives back an event reserved but not sent : available at once, and the attempt does not count. */
+    public void release(ClaimedDelivery delivery) {
+        jdbcClient.sql("""
+                UPDATE webhook_deliveries
+                SET locked_until = NULL, attempts = attempts - 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id = :id AND status = 'PENDING' AND attempts = :attempts
+                """)
+                .param("id", delivery.id())
+                .param("attempts", delivery.attempts())
+                .update();
+    }
+
+    /** Events of an API still to send ; {@code oldestAgeSeconds} counts from the creation of the event. */
+    public record Backlog(String endpoint, long pending, double oldestAgeSeconds) {
+    }
+
+    @Timed(value = "silicaproxy.dao.webhook.backlog", description = "Duration of counting the events to send",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
+    public List<Backlog> findBacklog() {
+        return jdbcClient.sql("""
+                SELECT endpoint, count(*) AS pending,
+                       EXTRACT(EPOCH FROM CURRENT_TIMESTAMP - min(created_at))::float8 AS oldest_age_seconds
+                FROM webhook_deliveries WHERE status = 'PENDING' GROUP BY endpoint ORDER BY endpoint
+                """)
+                .query(Backlog.class)
+                .list();
+    }
+
     public void markSent(ClaimedDelivery delivery) {
         close(delivery, "SENT", "");
     }
@@ -149,13 +179,38 @@ public class WebhookDeliveryDao {
                 .update();
     }
 
-    public int deleteOlderThanRetention() {
-        int deleted = 0;
-        for (String table : List.of("webhook_deliveries WHERE created_at", "webhook_block_state WHERE last_event_at")) {
-            deleted += jdbcClient.sql("DELETE FROM " + table + " < CURRENT_TIMESTAMP - make_interval(days => :days)")
-                    .param("days", RETENTION_DAYS)
-                    .update();
+    /** Rows deleted by the purge ; {@code expired} : events never received, per API. */
+    public record Purge(int deleted, Map<String, Long> expired) {
+        public Purge {
+            expired = Map.copyOf(expired);
         }
-        return deleted;
+    }
+
+    /**
+     * Deletes what was not used for {@code RETENTION_DAYS}. The creation date alone is not enough : an old event
+     * sent again by hand (next_attempt_at = now()) is still being delivered.
+     */
+    public Purge deleteOlderThanRetention() {
+        record Deleted(String endpoint, boolean pending, long total) {
+        }
+        List<Deleted> deliveries = jdbcClient.sql("""
+                WITH deleted AS (
+                    DELETE FROM webhook_deliveries
+                    WHERE created_at < CURRENT_TIMESTAMP - make_interval(days => :days)
+                      AND GREATEST(updated_at, next_attempt_at) < CURRENT_TIMESTAMP - make_interval(days => :days)
+                    RETURNING endpoint, status
+                )
+                SELECT endpoint, status = 'PENDING' AS pending, count(*) AS total FROM deleted GROUP BY 1, 2
+                """)
+                .param("days", RETENTION_DAYS)
+                .query(Deleted.class)
+                .list();
+        int blockStates = jdbcClient.sql("DELETE FROM webhook_block_state"
+                + " WHERE last_event_at < CURRENT_TIMESTAMP - make_interval(days => :days)")
+                .param("days", RETENTION_DAYS)
+                .update();
+        long deleted = blockStates + deliveries.stream().mapToLong(Deleted::total).sum();
+        return new Purge(Math.toIntExact(deleted), deliveries.stream().filter(Deleted::pending)
+                .collect(Collectors.toMap(Deleted::endpoint, Deleted::total)));
     }
 }

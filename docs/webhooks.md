@@ -116,8 +116,11 @@ again, with the same rules as a download: severity threshold, version ranges, co
 - **First analysis of an API**: it receives the malware of the whole window. CVEs that were already there are
   only recorded, with a `WARN` and the `silicaproxy.webhook.analysis.existing_cves` metric. Renaming an API
   makes it a new one.
-- **Late verdict**: when an async `fail-open` [external service](external-validation.md) blocks a package it had
-  let through during its analysis, the event carries a `comment` saying so.
+- **API switched off, then on again** (`enabled: false`): it receives what was found meanwhile, malware and CVEs.
+  Late verdicts (below) sent to other APIs meanwhile are not sent again.
+- **Late verdict**: when a `blocking` [external service](external-validation.md) rules against a package already
+  downloaded, the event carries a `comment` saying so. This covers a package let through during an async scan or
+  after a sync timeout, or downloaded before the service was added.
 
 A company rule added afterwards raises no event, and neither does a withdrawn advisory.
 
@@ -140,6 +143,14 @@ SET status = 'PENDING', attempts = 0, next_attempt_at = now()
 WHERE status = 'FAILED' AND endpoint = 'purge';
 ```
 
+An event still waiting after 30 days is purged, logged as `ERROR` and counted with `result="EXPIRED"`. This is what
+happens to the events of an API that was removed or renamed: they are never sent. They show up in
+`silicaproxy.webhook.pending{service="(removed)"}` and in a daily `WARN`. After a rename, hand them over:
+
+```sql
+UPDATE webhook_deliveries SET endpoint = 'new-name' WHERE status = 'PENDING' AND endpoint = 'old-name';
+```
+
 ## Limits
 
 - Behind an artifact repository, the client seen by the proxy is that repository. A package served from its cache
@@ -149,4 +160,7 @@ WHERE status = 'FAILED' AND endpoint = 'purge';
 - An advisory known only to the live OSV or deps.dev APIs is not seen by the check of the packages already
   downloaded.
 - A private address is refused unless `allow-internal-network` is on, whatever
-  `security.ssrf-protection.enabled`.
+  `security.ssrf-protection.enabled`. Behind a corporate proxy (`corporate-proxy.scope.webhooks`), a host name that
+  SilicaProxy cannot resolve is accepted: the proxy resolves it.
+- An `api-key` holding a line break or a non-ASCII character prevents the startup. With an `http` URL it is sent in
+  clear text, with a `WARN` at startup.

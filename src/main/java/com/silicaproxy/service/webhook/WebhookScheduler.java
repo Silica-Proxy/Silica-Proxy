@@ -16,11 +16,8 @@
 
 package com.silicaproxy.service.webhook;
 
-import com.silicaproxy.dao.webhook.WebhookDeliveryDao;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.jspecify.annotations.NullMarked;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -29,19 +26,17 @@ import org.springframework.stereotype.Component;
 @NullMarked
 public class WebhookScheduler {
 
-    private static final Logger LOG = LoggerFactory.getLogger(WebhookScheduler.class);
-
     private final WebhookSender sender;
     private final RetroactiveAnalysisService retroactiveAnalysis;
     private final LateVerdictService lateVerdicts;
-    private final WebhookDeliveryDao deliveryDao;
+    private final WebhookBacklog backlog;
 
     public WebhookScheduler(WebhookSender sender, RetroactiveAnalysisService retroactiveAnalysis,
-            LateVerdictService lateVerdicts, WebhookDeliveryDao deliveryDao) {
+            LateVerdictService lateVerdicts, WebhookBacklog backlog) {
         this.sender = sender;
         this.retroactiveAnalysis = retroactiveAnalysis;
         this.lateVerdicts = lateVerdicts;
-        this.deliveryDao = deliveryDao;
+        this.backlog = backlog;
     }
 
     // No ShedLock : every instance sends, each event being reserved by one of them.
@@ -65,9 +60,6 @@ public class WebhookScheduler {
     @Scheduled(cron = "0 30 3 * * *")
     @SchedulerLock(name = "webhook_cleanup", lockAtMostFor = "10m", lockAtLeastFor = "5s")
     public void cleanup() {
-        int deleted = deliveryDao.deleteOlderThanRetention();
-        if (deleted > 0) {
-            LOG.info("Webhook cleanup: {} rows deleted", deleted);
-        }
+        backlog.purge();
     }
 }

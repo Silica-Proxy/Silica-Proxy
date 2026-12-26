@@ -169,9 +169,15 @@ Metric names, tag keys, and tag values are all defined once in `com.silicaproxy.
 
 | Metric | Type | Tags | Description |
 |---|---|---|---|
-| `silicaproxy.webhook.deliveries` | Counter | `service` (name of the API), `result` (`SENT`/`RETRY`/`FAILED`) | Calls to the configured APIs. `FAILED` = event given up for this API: worth an alert, see [Lost events](webhooks.md#lost-events). |
+| `silicaproxy.webhook.deliveries` | Counter | `service` (name of the API), `result` (`SENT`/`RETRY`/`FAILED`/`EXPIRED`) | Calls to the configured APIs. `FAILED` = event given up for this API, `EXPIRED` = purged after 30 days without being received: both worth an alert, see [Lost events](webhooks.md#lost-events). |
+| `silicaproxy.webhook.call` | Timer | `service` | Duration of a call to an API, whatever its result, with p50/p90/p95/p99. |
+| `silicaproxy.webhook.pending` | Gauge | `service` (name of the API, or `(removed)`: no longer configured) | Events not received yet. Read from the database, so every instance gives the same value: use `max`, not `sum`. |
+| `silicaproxy.webhook.pending.oldest_age` | Gauge (seconds) | `service` | Age of the oldest event not received yet. Tells that an API is down long before `FAILED`, e.g. `max by (service) (silicaproxy_webhook_pending_oldest_age_seconds) > 900`. |
+| `silicaproxy.webhook.blocks.queued` | Gauge | — | Block events waiting in the memory of the instance to be stored (5000 at most, lost beyond). |
 | `silicaproxy.webhook.blocks.lost` | Counter | — | Block events lost before being stored (queue full or database error). |
-| `silicaproxy.webhook.analysis` | Timer | `type` (`MALWARE`/`FULL`) | Duration of the check of the packages already downloaded. |
+| `silicaproxy.webhook.analysis` | Timer | `type` (`MALWARE`/`FULL`) | Duration of the check of the packages already downloaded, when it completes. |
+| `silicaproxy.webhook.analysis.runs` | Counter | `type`, `outcome` (`SUCCESS`/`FAILURE`/`DROPPED`) | Checks of the packages already downloaded. `DROPPED` : a synchronization started meanwhile, done again later. `FAILURE` is tried again every minute: alert when it keeps growing. |
+| `silicaproxy.webhook.late_verdicts` | Counter | — | Versions already downloaded when an external service blocked them. |
 | `silicaproxy.webhook.analysis.existing_cves` | Counter | — | Versions with a CVE found by the first analysis, recorded but not sent. |
 
 **Vulnerability sync (OSV incremental)**

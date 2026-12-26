@@ -48,6 +48,9 @@ class WebhookObservationModeTest extends WebhookIntegrationTestSupport {
     private RetroactiveAnalysisService analysis;
 
     @Autowired
+    private LateVerdictService lateVerdicts;
+
+    @Autowired
     private WebhookSender sender;
 
     @Autowired
@@ -69,7 +72,10 @@ class WebhookObservationModeTest extends WebhookIntegrationTestSupport {
                 .uri("http://registry.npmjs.org/wh-observed/-/wh-observed-1.0.0.tgz").retrieve().toBodilessEntity()
                 .getStatusCode().value();
         awaitWouldBlock();
+        jdbcClient.sql("INSERT INTO external_validation_verdicts (service_name, package_name, ecosystem, package_version, created_at)"
+                + " VALUES ('guardian', 'wh-observed', 'npm', '1.0.0', CURRENT_TIMESTAMP - INTERVAL '2 minutes')").update();
         analysis.analyseIfDue();
+        lateVerdicts.reportLateVerdicts();
         sender.sendPending();
         // Nothing may still be waiting to be stored.
         blockEvents.drain();

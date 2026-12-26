@@ -103,6 +103,9 @@ public class MetadataCacheDao {
 
     // vulnerabilityIds (GHSA/CVE ids reported by the API) go into scan_details so that a cached
     // BLOCK can still tell why the package is blocked.
+    @Timed(value = "silicaproxy.dao.metadatacache.saveapicache",
+            description = "Duration of saving API verdict to L2 cache",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
     public void saveApiCache(
             String packageName,
             String ecosystem,
@@ -116,6 +119,10 @@ public class MetadataCacheDao {
     }
 
     // findings : the causes of a BLOCK, so that a later block served from the cache can still give them.
+    // Every overload is timed : one calling another does not go through the @Timed proxy, so nothing counts twice.
+    @Timed(value = "silicaproxy.dao.metadatacache.saveapicache",
+            description = "Duration of saving API verdict to L2 cache",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
     public void saveApiCache(PackageVersion pkg, boolean isSecure, String apiSource, Instant expiresAt,
             List<String> vulnerabilityIds, List<DecisionFinding> findings) {
         String sql = """
@@ -146,6 +153,9 @@ public class MetadataCacheDao {
     }
 
     /** The BLOCK cached for a version, with the causes stored next to it. */
+    @Timed(value = "silicaproxy.dao.metadatacache.findcachedblock",
+            description = "Duration of reading a cached BLOCK with its causes",
+            percentiles = {0.5, 0.9, 0.95, 0.99})
     public Optional<CachedBlock> findCachedBlock(PackageVersion pkg) {
         return jdbcClient.sql("""
                 SELECT api_source, COALESCE(scan_details -> 'vulnerabilityIds', '[]'::jsonb)::text AS ids,

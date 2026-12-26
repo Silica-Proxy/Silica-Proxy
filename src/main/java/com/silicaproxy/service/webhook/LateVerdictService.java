@@ -16,6 +16,7 @@
 
 package com.silicaproxy.service.webhook;
 
+import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.webhook.WebhookAnalysisDao;
 import com.silicaproxy.dao.webhook.WebhookAnalysisDao.UncheckedVerdict;
 import com.silicaproxy.model.dto.DecisionFinding;
@@ -24,10 +25,11 @@ import com.silicaproxy.model.dto.FindingType;
 import com.silicaproxy.model.dto.PackageVersion;
 import com.silicaproxy.model.dto.WebhookEvent.EventPackage;
 import com.silicaproxy.properties.SilicaProxyProperties;
-import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationMode;
 import com.silicaproxy.properties.SilicaProxyProperties.ExternalValidationServiceProperties;
 import com.silicaproxy.service.decision.LocalDecisionEvaluator;
 import com.silicaproxy.service.decision.SeverityPolicy;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.jspecify.annotations.NullMarked;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,15 +39,17 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Reports the packages an async fail-open service let through during its analysis, then blocked
- * ({@code DANGER_ALREADY_DOWNLOADED}). Reads the verdicts afterwards rather than in the callback : the audit log
- * is written asynchronously and may not hold the download yet.
+ * Reports the packages downloaded before a blocking external service ruled against them
+ * ({@code DANGER_ALREADY_DOWNLOADED}) : let through during an async scan or after a sync timeout (fail-open), or
+ * downloaded before the service was added. A version blocked from its first request was never downloaded.
+ * Reads the verdicts afterwards rather than in the callback : the audit log is written asynchronously and may not
+ * hold the download yet.
  */
 @Service
 @NullMarked
 public class LateVerdictService {
 
-    static final String COMMENT = "Package allowed while the external analysis was still running, then blocked by its verdict.";
+    static final String COMMENT = "Package downloaded before this external service gave its verdict.";
 
     private final AlreadyDownloadedReporter reporter;
     private final SilicaProxyProperties properties;
@@ -53,16 +57,20 @@ public class LateVerdictService {
     private final LocalDecisionEvaluator evaluator;
     private final SeverityPolicy severityPolicy;
     private final TransactionTemplate transaction;
+    private final Counter reported;
 
     public LateVerdictService(AlreadyDownloadedReporter reporter, SilicaProxyProperties properties,
             WebhookAnalysisDao analysisDao, LocalDecisionEvaluator evaluator, SeverityPolicy severityPolicy,
-            TransactionTemplate transaction) {
+            TransactionTemplate transaction, MeterRegistry meterRegistry) {
         this.reporter = reporter;
         this.properties = properties;
         this.analysisDao = analysisDao;
         this.evaluator = evaluator;
         this.severityPolicy = severityPolicy;
         this.transaction = transaction;
+        this.reported = Counter.builder(Metrics.WEBHOOK_LATE_VERDICTS_METRIC)
+                .description("Versions already downloaded when an external service blocked them")
+                .register(meterRegistry);
     }
 
     public void reportLateVerdicts() {
@@ -70,11 +78,14 @@ public class LateVerdictService {
         if (subscribed.isEmpty()) {
             return;
         }
-        for (UncheckedVerdict verdict : analysisDao.findUncheckedVerdicts()) {
+        for (UncheckedVerdict verdict : analysisDao.findUncheckedVerdicts(reporter.windowStart())) {
             Optional<EventPackage> late = lateVerdict(verdict);
             transaction.executeWithoutResult(status -> {
-                late.ifPresent(event -> subscribed.forEach(name -> reporter.report(name, List.of(event))));
-                analysisDao.markVerdictChecked(verdict.id());
+                // Marked first : an instance whose lock expired must not report it a second time.
+                if (analysisDao.markVerdictChecked(verdict.id())) {
+                    late.ifPresent(event -> subscribed.forEach(name -> reporter.report(name, List.of(event))));
+                    late.ifPresent(event -> reported.increment());
+                }
             });
         }
     }
@@ -82,8 +93,7 @@ public class LateVerdictService {
     private Optional<EventPackage> lateVerdict(UncheckedVerdict verdict) {
         ExternalValidationServiceProperties service = properties.externalValidation().services().get(verdict.serviceName());
         PackageVersion pkg = verdict.pkg();
-        if (service == null || !service.enabled() || !service.blocking() || !service.failOpen()
-                || service.mode() != ExternalValidationMode.ASYNC
+        if (service == null || !service.enabled() || !service.blocking()
                 || evaluator.isAllowedByPolicy(pkg.packageName(), pkg.packageVersion(), pkg.ecosystem(),
                         severityPolicy.thresholdFor(pkg.ecosystem()))) {
             return Optional.empty();

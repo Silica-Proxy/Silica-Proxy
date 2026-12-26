@@ -16,15 +16,18 @@
 
 package com.silicaproxy.service.webhook;
 
+import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.audit.PartitionMaintenanceDao;
 import com.silicaproxy.dao.sync.SyncStatusDao;
 import com.silicaproxy.dao.webhook.WebhookAnalysisDao;
 import com.silicaproxy.model.dto.BlockingAdvisory;
 import com.silicaproxy.model.dto.DecisionResult;
+import com.silicaproxy.model.dto.PackageVersion;
 import com.silicaproxy.model.dto.SeverityThreshold;
 import com.silicaproxy.service.decision.LocalDecisionEvaluator;
 import com.silicaproxy.service.decision.SeverityPolicy;
 import com.silicaproxy.service.vulnerability.VulnerabilitySyncScheduler;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,9 +42,12 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -127,6 +133,16 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
         assertThat(pkg.path("findings").path(0).path("cvss").asDouble()).isEqualTo(9.9);
     }
 
+    // Runs every minute : a connection kept by each run would end up blocking the proxy (70 in the pool).
+    @Test
+    void aRunKeepsNoDatabaseConnection() {
+        baseline();
+        for (int i = 0; i < 100; i++) {
+            service.analyseIfDue();
+        }
+        assertThat(events("all")).isEmpty();
+    }
+
     @Test
     void nothingRunsAgainUntilTheNextSynchronization() {
         baseline();
@@ -168,6 +184,88 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
 
         assertThat(packageNames("quiet")).containsExactly("evil");
         assertThat(events("all")).isEmpty();
+    }
+
+    private void switchedOffSince(String endpoint, String interval) {
+        jdbcClient.sql("UPDATE webhook_endpoint_state SET malware_pass_at = malware_pass_at - :i::interval,"
+                + " cve_pass_at = cve_pass_at - :i::interval WHERE endpoint = :e").param("i", interval).param("e", endpoint).update();
+    }
+
+    @Test
+    void anApiSwitchedOnAgainGetsOnlyWhatItMissed() {
+        baseline();
+        allowed("before");
+        advisory("MAL-1", "before", null);
+        syncEnded();
+        service.analyseIfDue();
+        jdbcClient.sql("UPDATE webhook_reported_advisories SET reported_at = reported_at - INTERVAL '2 hours'").update();
+        allowed("evil");
+        allowed("flawed");
+        advisory("MAL-2", "evil", null);
+        advisory("GHSA-3", "flawed", 9.9);
+        syncEnded();
+        service.analyseIfDue();
+        // As if "quiet" had been off for the second analysis.
+        switchedOffSince("quiet", "1 hour");
+        jdbcClient.sql("DELETE FROM webhook_deliveries").update();
+
+        service.analyseIfDue();
+        service.analyseIfDue();
+
+        assertThat(packageNames("quiet")).containsExactly("evil", "flawed");
+        assertThat(events("all")).isEmpty();
+    }
+
+    @Test
+    void aCveTurnedMalwareWhileAnApiWasOffIsNotMissed() {
+        baseline();
+        allowed("turned");
+        advisory("GHSA-5", "turned", 9.9);
+        syncEnded();
+        service.analyseIfDue();
+        jdbcClient.sql("UPDATE webhook_reported_advisories SET reported_at = reported_at - INTERVAL '2 hours'").update();
+        jdbcClient.sql("UPDATE public_vulnerabilities SET source = 'OPENSSF' WHERE id = 'GHSA-5'").update();
+        syncEnded();
+        service.analyseIfDue();
+        switchedOffSince("quiet", "1 hour");
+        jdbcClient.sql("DELETE FROM webhook_deliveries").update();
+
+        service.analyseIfDue();
+
+        assertThat(packageNames("quiet")).containsExactly("turned");
+    }
+
+    private RetroactiveAnalysisService measured(SyncStatusDao syncStatus, AlreadyDownloadedReporter downloads, MeterRegistry registry) {
+        return new RetroactiveAnalysisService(downloads, analysisDao, syncStatus, evaluator, severityPolicy, transaction, registry);
+    }
+
+    private static double runs(MeterRegistry registry, String outcome) {
+        return registry.get(Metrics.WEBHOOK_ANALYSIS_RUNS_METRIC).tag(Metrics.TAG_TYPE, "FULL").tag(Metrics.TAG_OUTCOME, outcome)
+                .counter().count();
+    }
+
+    @Test
+    void everyAnalysisIsCountedByOutcomeButOnlyACompleteOneIsTimed() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        SyncStatusDao startsMeanwhile = mock(SyncStatusDao.class);
+        when(startsMeanwhile.countRunningUnderLock(NIGHTLY)).thenReturn(0L, 1L);
+        measured(startsMeanwhile, reporter, registry).analyseIfDue();
+        assertThat(runs(registry, Metrics.OUTCOME_DROPPED)).isEqualTo(1);
+
+        AlreadyDownloadedReporter failing = mock(AlreadyDownloadedReporter.class);
+        when(failing.subscribers()).thenReturn(reporter.subscribers());
+        when(failing.windowStart()).thenThrow(new IllegalStateException("database down"));
+        RetroactiveAnalysisService broken = measured(mock(SyncStatusDao.class), failing, registry);
+        assertThatThrownBy(broken::analyseIfDue).isInstanceOf(IllegalStateException.class);
+        assertThat(runs(registry, Metrics.OUTCOME_FAILURE)).isEqualTo(1);
+        assertThat(registry.find(Metrics.WEBHOOK_ANALYSIS_METRIC).timer()).isNull();
+
+        allowed("flawed");
+        advisory("GHSA-3", "flawed", 9.9);
+        measured(mock(SyncStatusDao.class), reporter, registry).analyseIfDue();
+        assertThat(runs(registry, Metrics.OUTCOME_SUCCESS)).isEqualTo(1);
+        assertThat(registry.get(Metrics.WEBHOOK_ANALYSIS_METRIC).timer().count()).isEqualTo(1);
+        assertThat(registry.get(Metrics.WEBHOOK_BASELINE_METRIC).counter().count()).isEqualTo(1);
     }
 
     @Test
@@ -354,5 +452,54 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
         assertThat(evaluator.findBlockingAdvisories("out-of-range", "1.0.0", "npm", threshold)).isEmpty();
         assertThat(evaluator.findBlockingAdvisories("malware", "1.0.0", "npm", threshold)).extracting(BlockingAdvisory::id)
                 .containsExactly("MAL-h", "GHSA-i");
+    }
+
+    // Same answers for a batch, several versions of a package included, as for each version alone and for a download.
+    @Test
+    void aBatchAgreesWithEachVersionAlone() {
+        String range = "[{\"type\":\"SEMVER\",\"events\":[{\"introduced\":\"1.0.0\"},{\"fixed\":\"1.2.0\"}]}]";
+        advisory("GHSA-a", "mixed", "[\"1.0.0\", \"2.0.0\"]", range, 9.9, "[\"CVE-a\"]");
+        advisory("MAL-b", "mixed", "[\"2.0.0\"]", "[]", null, "[]");
+        advisory("GHSA-c", "mixed", "[\"3.0.0\"]", "[]", 1.0, "[]");
+        advisory("GHSA-d", "unreadable", "[\"1.0.0\"]", "{\"not\": \"ranges\"}", 9.9, "[]");
+        jdbcClient.sql("""
+                INSERT INTO vulnerability_ingestion_anomalies (vulnerability_id, source, package_name, ecosystem, suspicious_version, cvss_score)
+                VALUES ('PYSEC-e', 'OSV', 'other', 'pypi', '@scope/embedded@1.1.0', 9.9)
+                """).update();
+        SeverityThreshold threshold = severityPolicy.thresholdFor("npm");
+        List<PackageVersion> versions = Stream.of("mixed", "unreadable", "@scope/embedded", "absent")
+                .flatMap(name -> Stream.of("1.0.0", "1.1.0", "2.0.0", "3.0.0").map(v -> new PackageVersion("npm", name, v)))
+                .toList();
+
+        Map<PackageVersion, List<BlockingAdvisory>> batch = evaluator.findBlockingAdvisories("npm", versions, threshold);
+
+        for (PackageVersion pkg : versions) {
+            assertThat(batch.getOrDefault(pkg, List.of())).as(pkg.toString())
+                    .isEqualTo(evaluator.findBlockingAdvisories(pkg.packageName(), pkg.packageVersion(), "npm", threshold));
+            assertThat(batch.containsKey(pkg)).as(pkg.toString())
+                    .isEqualTo(evaluator.evaluate(pkg.packageName(), pkg.packageVersion(), "npm", threshold).isPresent());
+        }
+        assertThat(batch.get(new PackageVersion("npm", "mixed", "2.0.0"))).extracting(BlockingAdvisory::id)
+                .containsExactly("MAL-b", "GHSA-a");
+        assertThat(batch.keySet()).extracting(p -> p.packageName() + ":" + p.packageVersion()).containsExactlyInAnyOrder(
+                "mixed:1.0.0", "mixed:1.1.0", "mixed:2.0.0", "unreadable:1.0.0", "@scope/embedded:1.1.0");
+    }
+
+    @Test
+    void everyBatchIsChecked() {
+        baseline();
+        jdbcClient.sql("""
+                INSERT INTO public_vulnerabilities (id, source, package_name, ecosystem, summary, affected_versions, affected_ranges, related_ids)
+                SELECT 'MAL-' || g, 'OSV', 'bulk-' || g, 'npm', 's', '["1.0.0"]', '[]', '[]' FROM generate_series(1, 1001) g
+                """).update();
+        jdbcClient.sql("""
+                INSERT INTO proxy_audit_logs (timestamp, package_name, package_version, ecosystem, decision_source, verdict, execution_time_ms, full_url)
+                SELECT now(), 'bulk-' || g, '1.0.0', 'npm', 'DEFAULT', 'ALLOW', 1, 'https://x/' || g FROM generate_series(1, 1001) g
+                """).update();
+
+        syncEnded();
+        service.analyseIfDue();
+
+        assertThat(packageNames("all")).hasSize(1001).doesNotHaveDuplicates();
     }
 }

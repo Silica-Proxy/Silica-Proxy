@@ -30,6 +30,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import io.micrometer.core.annotation.Timed;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -247,38 +248,54 @@ public class DecisionDao {
     }
 
     /**
-     * Every advisory over the threshold that names the package, where {@link #evaluateDecision} keeps only one :
-     * {@code matched} when it lists this exact version, otherwise its ranges are still to be evaluated.
+     * Every advisory over the threshold that names one of the packages, where {@link #evaluateDecision} keeps only
+     * one : read once per package, with the versions it lists among {@code versions}. Its ranges are still to be
+     * evaluated for the others.
      */
     @Timed(value = "silicaproxy.dao.decision.findadvisorycandidates",
-            description = "Duration of listing every blocking advisory of a package version",
+            description = "Duration of listing every blocking advisory of a batch of package versions",
             percentiles = {0.5, 0.9, 0.95, 0.99})
-    public List<AdvisoryCandidate> findAdvisoryCandidates(String packageName, String packageVersion, String ecosystem,
+    public List<AdvisoryCandidate> findAdvisoryCandidates(String ecosystem, List<PackageVersion> versions,
             SeverityThreshold threshold) {
-        return jdbcClient.sql(CHECKED_PACKAGE + """
-                SELECT id, source, summary, COALESCE(cvss_score, inherited_cvss_score) AS cvss,
+        return jdbcClient.sql("""
+                WITH checked_package AS (
+                    SELECT p_name, p_version
+                    FROM unnest(CAST(:names AS text[]), CAST(:versions AS text[])) AS p(p_name, p_version)
+                ), checked_name AS (
+                    SELECT p_name, array_agg(p_version) AS p_versions FROM checked_package GROUP BY p_name
+                )
+                SELECT p_name, id, source, summary, COALESCE(cvss_score, inherited_cvss_score) AS cvss,
                        """ + malwarePredicate("id", "source") + """
-                       AS malware, FALSE AS anomaly, related_ids::text AS "relatedIdsJson",
-                       affected_versions @> jsonb_build_array(p_version) AS matched,
-                       affected_ranges::text AS "rangesJson"
-                FROM public_vulnerabilities, checked_package
-                WHERE package_name = p_name AND ecosystem = p_ecosystem
-                  AND (affected_versions @> jsonb_build_array(p_version) OR affected_ranges <> '[]'::jsonb)
+                       AS malware, FALSE AS anomaly, related_ids::text AS related, matched.versions AS matched,
+                       affected_ranges::text AS ranges
+                FROM checked_name
+                JOIN public_vulnerabilities ON package_name = p_name AND ecosystem = :ecosystem
+                CROSS JOIN LATERAL (
+                    SELECT COALESCE(array_agg(v), '{}') AS versions FROM unnest(p_versions) AS v
+                    WHERE affected_versions @> jsonb_build_array(v)
+                ) matched
+                WHERE (matched.versions <> '{}' OR affected_ranges <> '[]'::jsonb)
                   AND """ + SEVERITY_PREDICATE + """
 
                 UNION ALL
 
-                SELECT anomaly.vulnerability_id, anomaly.source, NULL, advisory.score,
+                SELECT p_name, anomaly.vulnerability_id, anomaly.source, NULL, advisory.score,
                        """ + malwarePredicate("anomaly.vulnerability_id", "anomaly.source") + """
-                       , TRUE, '[]', TRUE, '[]'
+                       , TRUE, '[]', ARRAY[p_version], '[]'
                 """ + ANOMALY_MATCH)
-                .param("packageName", packageName)
-                .param("packageVersion", packageVersion)
+                .param("names", versions.stream().map(PackageVersion::packageName).toArray(String[]::new))
+                .param("versions", versions.stream().map(PackageVersion::packageVersion).toArray(String[]::new))
                 .param("ecosystem", ecosystem)
                 .param("maxAllowedCvss", threshold.maxAllowedCvss())
                 .param("severityFloor", threshold.severityFloor())
                 .param("blockUnknown", threshold.blockUnknown())
-                .query(AdvisoryCandidate.class)
+                .query((rs, rowNum) -> {
+                    BigDecimal cvss = rs.getBigDecimal("cvss");
+                    return new AdvisoryCandidate(rs.getString("p_name"), rs.getString("id"), rs.getString("source"),
+                            rs.getString("summary"), cvss == null ? null : cvss.doubleValue(), rs.getBoolean("malware"),
+                            rs.getBoolean("anomaly"), rs.getString("related"),
+                            List.of((String[]) rs.getArray("matched").getArray()), rs.getString("ranges"));
+                })
                 .list();
     }
 
@@ -311,6 +328,7 @@ public class DecisionDao {
                     SELECT 1 FROM vulnerability_ingestion_anomalies
                     WHERE suspicious_version = a.package_name || '@' || a.package_version
                 )
+                ORDER BY a.package_name, a.package_version
                 """)
                 .param("since", Timestamp.from(since))
                 .param("ecosystem", ecosystem)

@@ -26,6 +26,7 @@ import com.silicaproxy.model.dto.WebhookEvent.EventPackage;
 import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.properties.WebhookProperties;
 import com.silicaproxy.service.interception.ParsedPackage;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -67,10 +69,14 @@ class BlockEventServiceTest {
     private final BlockEventService service = service(EnforcementProperties.Mode.ENFORCE);
 
     private BlockEventService service(EnforcementProperties.Mode mode) {
+        return service(mode, 1440, meterRegistry);
+    }
+
+    private BlockEventService service(EnforcementProperties.Mode mode, int repeatAfterMinutes, MeterRegistry registry) {
         WebhookProperties properties = new WebhookProperties(90, Map.of("purge",
-                new WebhookProperties.Endpoint("https://a.example", null, true, true, true, true, true, 1440, false, false)));
+                new WebhookProperties.Endpoint("https://a.example", null, true, true, true, true, true, repeatAfterMinutes, false, false)));
         return new BlockEventService(new WebhookEndpoints(properties, new EnforcementProperties(mode)), describer,
-                new WebhookPayloadFactory(JsonMapper.builder().build()), deliveryDao, meterRegistry);
+                new WebhookPayloadFactory(JsonMapper.builder().build()), deliveryDao, registry);
     }
 
     @BeforeEach
@@ -137,6 +143,7 @@ class BlockEventServiceTest {
                 block("queued" + i);
             }
             assertThat(lost()).isZero();
+            assertThat(meterRegistry.get(Metrics.WEBHOOK_BLOCKS_QUEUED_METRIC).gauge().value()).isEqualTo(QUEUE_CAPACITY);
             block("too-many");
         });
         assertThat(lost()).isEqualTo(1);
@@ -145,6 +152,20 @@ class BlockEventServiceTest {
         verify(deliveryDao, timeout(WAIT_MS).times(WRITERS + QUEUE_CAPACITY)).insertBlock(any(), anyString(), anyInt());
         block("too-many");
         verify(deliveryDao, timeout(WAIT_MS).times(WRITERS + QUEUE_CAPACITY + 1)).insertBlock(any(), anyString(), anyInt());
+    }
+
+    @Test
+    void aLoopingBuildIsStoredOnceUnlessEveryBlockIsWanted() throws Exception {
+        BlockEventService everyBlock = service(EnforcementProperties.Mode.ENFORCE, 0, new SimpleMeterRegistry());
+        for (int i = 0; i < 3; i++) {
+            block("looping");
+            everyBlock.blocked(BLOCK, new ParsedPackage("looping", "1.0.0", "npm"), "https://r/looping.tgz");
+        }
+        service.drain();
+        everyBlock.drain();
+
+        verify(deliveryDao, times(1)).insertBlock(any(), anyString(), eq(1440));
+        verify(deliveryDao, times(3)).insertBlock(any(), anyString(), eq(0));
     }
 
     @Test

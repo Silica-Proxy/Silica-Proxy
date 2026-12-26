@@ -18,6 +18,7 @@
 package com.silicaproxy.service.decision;
 
 import com.silicaproxy.dao.policy.DecisionDao;
+import com.silicaproxy.model.dto.AdvisoryCandidate;
 import com.silicaproxy.model.dto.BlockingAdvisory;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
@@ -33,9 +34,13 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 /**
  * Local (database only, no network) step of {@code SecurityService.getDecision()} : the single
@@ -48,6 +53,10 @@ import java.util.Optional;
 public class LocalDecisionEvaluator {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(LocalDecisionEvaluator.class);
+
+    private static final Comparator<BlockingAdvisory> MALWARE_FIRST = Comparator.comparing(BlockingAdvisory::malware).reversed()
+            .thenComparing(BlockingAdvisory::anomaly)
+            .thenComparing(BlockingAdvisory::id);
 
     private final DecisionDao decisionDao;
     private final ObjectMapper objectMapper;
@@ -74,7 +83,8 @@ public class LocalDecisionEvaluator {
     private Optional<DecisionResult> matchRanges(String packageName, String version, String ecosystem,
             SeverityThreshold threshold) {
         for (RangeCandidate candidate : decisionDao.findRangeCandidates(packageName, ecosystem, threshold)) {
-            if (rangesMatch(candidate.id(), candidate.rangesJson(), packageName, version, ecosystem)) {
+            if (OsvRangeEvaluator.isAffected(ecosystem, version,
+                    readRanges(candidate.id(), candidate.rangesJson(), packageName))) {
                 DecisionSource source = candidate.id().startsWith("MAL-") || "OPENSSF".equals(candidate.source())
                         ? DecisionSource.PUBLIC_VULN_MALWARE : DecisionSource.PUBLIC_VULN;
                 return Optional.of(DecisionResult.block(source, candidate.summary()));
@@ -83,15 +93,14 @@ public class LocalDecisionEvaluator {
         return Optional.empty();
     }
 
-    private boolean rangesMatch(String advisoryId, String rangesJson, String packageName, String version, String ecosystem) {
-        JsonNode ranges;
+    // Unreadable ranges match nothing.
+    private JsonNode readRanges(String advisoryId, String rangesJson, String packageName) {
         try {
-            ranges = objectMapper.readTree(rangesJson);
+            return objectMapper.readTree(rangesJson);
         } catch (RuntimeException e) {
             LOGGER.warn("Unreadable affected_ranges for advisory {} ({}), row ignored", advisoryId, packageName, e);
-            return false;
+            return objectMapper.createArrayNode();
         }
-        return OsvRangeEvaluator.isAffected(ecosystem, version, ranges);
     }
 
     /**
@@ -100,14 +109,30 @@ public class LocalDecisionEvaluator {
      */
     public List<BlockingAdvisory> findBlockingAdvisories(String packageName, String version, String ecosystem,
             SeverityThreshold threshold) {
-        return decisionDao.findAdvisoryCandidates(packageName, version, ecosystem, threshold).stream()
-                .filter(c -> c.matched() || rangesMatch(c.id(), c.rangesJson(), packageName, version, ecosystem))
-                .map(c -> new BlockingAdvisory(c.id(), c.source(), c.summary(), c.cvss(), c.malware(), c.anomaly(),
-                        List.of(objectMapper.readValue(c.relatedIdsJson(), String[].class))))
-                .sorted(Comparator.comparing(BlockingAdvisory::malware).reversed()
-                        .thenComparing(BlockingAdvisory::anomaly)
-                        .thenComparing(BlockingAdvisory::id))
-                .toList();
+        PackageVersion pkg = new PackageVersion(ecosystem, packageName, version);
+        return findBlockingAdvisories(ecosystem, List.of(pkg), threshold).getOrDefault(pkg, List.of());
+    }
+
+    /** Same for many versions of an ecosystem at once. A version that nothing blocks is absent from the result. */
+    public Map<PackageVersion, List<BlockingAdvisory>> findBlockingAdvisories(String ecosystem, List<PackageVersion> versions,
+            SeverityThreshold threshold) {
+        Map<String, List<PackageVersion>> byName = versions.stream()
+                .collect(Collectors.groupingBy(PackageVersion::packageName));
+        Map<PackageVersion, List<BlockingAdvisory>> blocking = new HashMap<>();
+        for (AdvisoryCandidate c : decisionDao.findAdvisoryCandidates(ecosystem, versions, threshold)) {
+            // Read once for all the versions of the package.
+            JsonNode ranges = readRanges(c.id(), c.rangesJson(), c.packageName());
+            BlockingAdvisory advisory = new BlockingAdvisory(c.id(), c.source(), c.summary(), c.cvss(), c.malware(),
+                    c.anomaly(), List.of(objectMapper.readValue(c.relatedIdsJson(), String[].class)));
+            for (PackageVersion pkg : byName.getOrDefault(c.packageName(), List.of())) {
+                if (c.matchedVersions().contains(pkg.packageVersion())
+                        || OsvRangeEvaluator.isAffected(ecosystem, pkg.packageVersion(), ranges)) {
+                    blocking.computeIfAbsent(pkg, p -> new ArrayList<>()).add(advisory);
+                }
+            }
+        }
+        blocking.values().forEach(advisories -> advisories.sort(MALWARE_FIRST));
+        return blocking;
     }
 
     /** Whether a company rule in force allows the version. */

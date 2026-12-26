@@ -22,8 +22,11 @@ import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.properties.WebhookProperties;
 import com.silicaproxy.properties.WebhookProperties.Endpoint;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.util.Map;
 
@@ -31,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+@ExtendWith(OutputCaptureExtension.class)
 class WebhookEndpointsTest {
 
     private static Endpoint endpoint(String url, boolean enabled, boolean allowInternal) {
@@ -56,6 +60,25 @@ class WebhookEndpointsTest {
     void anInvalidUrlPreventsTheStartup(String url) {
         assertThatThrownBy(() -> endpoints(endpoint(url, true, false), EnforcementProperties.Mode.ENFORCE).validateAndLog())
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"s3cret\n", "s3\r\ncret", "s3cr\u00e9t"})
+    void anApiKeyThatCannotBeSentPreventsTheStartup(String key) {
+        Endpoint endpoint = new Endpoint("https://a.example", key, true, true, true, true, true, 1440, false, false);
+
+        assertThatThrownBy(() -> endpoints(endpoint, EnforcementProperties.Mode.ENFORCE).validateAndLog())
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("endpoints.purge.api-key")
+                .hasMessageNotContaining("s3");
+    }
+
+    @Test
+    void anApiKeySentInClearTextIsWarnedAbout(CapturedOutput output) {
+        endpoints(endpoint("https://a.example", true, false), EnforcementProperties.Mode.ENFORCE).validateAndLog();
+        assertThat(output).doesNotContain("clear text");
+
+        endpoints(endpoint("http://a.example", true, false), EnforcementProperties.Mode.ENFORCE).validateAndLog();
+        assertThat(output).contains("clear text").doesNotContain("s3cret");
     }
 
     @Test

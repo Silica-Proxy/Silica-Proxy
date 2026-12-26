@@ -85,6 +85,7 @@ public class BlockEventService {
         this.lost = Counter.builder(Metrics.WEBHOOK_BLOCKS_LOST_METRIC)
                 .description("Block events lost before being stored (queue full or database error)")
                 .register(meterRegistry);
+        meterRegistry.gauge(Metrics.WEBHOOK_BLOCKS_QUEUED_METRIC, executor, e -> e.getQueue().size());
     }
 
     /** Called for every block answered to a client. Never throws, never waits. */

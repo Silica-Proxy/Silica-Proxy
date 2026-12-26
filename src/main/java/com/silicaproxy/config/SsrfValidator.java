@@ -49,6 +49,18 @@ public class SsrfValidator {
 
     /** Same check whatever {@code ssrf-protection.enabled} : used by the webhooks, which have their own opt-out. */
     public static void validatePublicHost(String urlString) {
+        validatePublicHost(urlString, false);
+    }
+
+    /**
+     * Same check for a call that goes through the corporate proxy : a host this machine cannot resolve is
+     * accepted, since the proxy is the one that resolves it. One that resolves to an internal address is not.
+     */
+    public static void validatePublicHostBehindProxy(String urlString) {
+        validatePublicHost(urlString, true);
+    }
+
+    private static void validatePublicHost(String urlString, boolean unresolvedAccepted) {
         URI uri = URI.create(urlString);
         String host = uri.getHost();
 
@@ -66,6 +78,9 @@ public class SsrfValidator {
                 }
             }
         } catch (UnknownHostException e) {
+            if (unresolvedAccepted) {
+                return;
+            }
             // Fail closed rather than silently letting an unresolvable host through: this is a
             // security control, and a host that can't be resolved right now (registered by an
             // attacker to appear only during a later, separate lookup, or genuinely misconfigured)
