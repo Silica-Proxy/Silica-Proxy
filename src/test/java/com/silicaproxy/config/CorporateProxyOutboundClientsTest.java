@@ -22,12 +22,14 @@ import com.silicaproxy.model.dto.Verdict;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.silicaproxy.dao.client.OsvClient;
+import com.silicaproxy.dao.client.WebhookClient;
 import com.silicaproxy.model.dto.ApiCheckResult;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.service.decision.SecurityService;
 import com.silicaproxy.service.policy.GitOpsSyncService;
 import com.silicaproxy.service.vulnerability.OsvIncrementalSyncService;
 import com.silicaproxy.service.vulnerability.VulnerabilitySyncScheduler;
+import com.silicaproxy.properties.WebhookProperties;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -176,6 +178,7 @@ class CorporateProxyOutboundClientsTest {
         registry.add("silicaproxy.corporate-proxy.non-proxy-hosts", () -> "none-matches-anything.invalid");
         registry.add("silicaproxy.corporate-proxy.scope.registries", () -> "true");
         registry.add("silicaproxy.corporate-proxy.scope.security-apis", () -> "true");
+        registry.add("silicaproxy.corporate-proxy.scope.webhooks", () -> "true");
         registry.add("silicaproxy.corporate-proxy.scope.external-git-repositories", () -> "false");
         // GitOps repo is at http://gitea:3000/...; GitProxyConfig routes "gitea" host through Squid.
         registry.add("silicaproxy.corporate-proxy.scope.internal-git-repository", () -> "true");
@@ -206,6 +209,7 @@ class CorporateProxyOutboundClientsTest {
     private final OsvIncrementalSyncService osvIncrementalSyncService;
     private final GitOpsSyncService gitOpsSyncService;
     private final JdbcClient jdbcClient;
+    private final WebhookClient webhookClient;
 
     @Autowired
     CorporateProxyOutboundClientsTest(
@@ -213,12 +217,14 @@ class CorporateProxyOutboundClientsTest {
             OsvClient osvClient,
             OsvIncrementalSyncService osvIncrementalSyncService,
             GitOpsSyncService gitOpsSyncService,
-            JdbcClient jdbcClient) {
+            JdbcClient jdbcClient,
+            WebhookClient webhookClient) {
         this.securityService = securityService;
         this.osvClient = osvClient;
         this.osvIncrementalSyncService = osvIncrementalSyncService;
         this.gitOpsSyncService = gitOpsSyncService;
         this.jdbcClient = jdbcClient;
+        this.webhookClient = webhookClient;
     }
 
     @BeforeEach
@@ -315,6 +321,22 @@ class CorporateProxyOutboundClientsTest {
         // Squid access log confirms the OSV API call transited through the proxy
         Container.ExecResult log = squid.execInContainer("cat", "/var/log/squid/access.log");
         assertThat(log.getStdout()).contains("host.testcontainers.internal");
+    }
+
+    // ── Webhooks ──────────────────────────────────────────────────────────────
+
+    @Test
+    void shouldCallWebhooksThroughSquid() throws Exception {
+        wireMock.stubFor(post(urlEqualTo("/hook")).willReturn(aResponse().withStatus(204)));
+
+        // This host name is only known to Squid.
+        WebhookClient.Result result = webhookClient.post(new WebhookProperties.Endpoint(
+                "http://host.testcontainers.internal:" + wireMock.port() + "/hook", null, true, true, true, true, true, 0, true,
+                false), "{}");
+
+        assertThat(result.outcome()).isEqualTo(WebhookClient.Outcome.SENT);
+        wireMock.verify(1, postRequestedFor(urlEqualTo("/hook")));
+        assertThat(squid.execInContainer("cat", "/var/log/squid/access.log").getStdout()).contains("/hook");
     }
 
     // ── OSV Incremental (GCS bucket) ─────────────────────────────────────────
