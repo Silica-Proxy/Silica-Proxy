@@ -16,12 +16,16 @@
 
 package com.silicaproxy.service.webhook;
 
+import com.silicaproxy.config.Metrics;
 import com.silicaproxy.dao.client.ProxyStreamClient;
+import com.silicaproxy.dao.client.WebhookClient;
 import com.silicaproxy.dao.webhook.WebhookDeliveryDao;
 import com.silicaproxy.dao.webhook.WebhookDeliveryDao.ClaimedDelivery;
 import com.silicaproxy.dao.webhook.WebhookDeliveryDao.NewDelivery;
 import com.silicaproxy.model.dto.WebhookEventType;
 import com.silicaproxy.properties.WebhookProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -40,9 +44,12 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -52,6 +59,12 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Block events from the download to the call, late verdicts, and sending. */
 class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
@@ -69,6 +82,12 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
     private WebhookProperties properties;
 
     @Autowired
+    private WebhookEndpoints endpoints;
+
+    @Autowired
+    private WebhookClient client;
+
+    @Autowired
     private LateVerdictService lateVerdicts;
 
     @MockitoBean
@@ -80,13 +99,13 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
         registry.add("silicaproxy.quarantine.unknown-version-action", () -> "BLOCK");
         registry.add("silicaproxy.api-fallback.deps-dev.enabled", () -> "true");
         registry.add("silicaproxy.external-validation.callback-base-url", () -> "http://localhost:0");
-        for (String name : List.of("guardian", "informative")) {
+        for (String name : List.of("guardian", "informative", "gatekeeper", "strict")) {
             String prefix = "silicaproxy.external-validation.services." + name + ".";
             registry.add(prefix + "enabled", () -> "true");
             registry.add(prefix + "url", () -> "http://localhost:" + wireMock.port() + "/scan");
-            registry.add(prefix + "mode", () -> "async");
-            registry.add(prefix + "blocking", () -> String.valueOf("guardian".equals(name)));
-            registry.add(prefix + "fail-open", () -> "true");
+            registry.add(prefix + "mode", () -> "gatekeeper".equals(name) ? "sync" : "async");
+            registry.add(prefix + "blocking", () -> String.valueOf(!"informative".equals(name)));
+            registry.add(prefix + "fail-open", () -> String.valueOf(!"strict".equals(name)));
         }
     }
 
@@ -432,9 +451,140 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
     void oldRowsArePurged() {
         deliveryDao.insert(delivery("all"));
         deliveryDao.insert(delivery("all"));
-        jdbcClient.sql("UPDATE webhook_deliveries SET created_at = created_at - INTERVAL '31 days'"
-                + " WHERE id = (SELECT min(id) FROM webhook_deliveries)").update();
+        age("id = (SELECT min(id) FROM webhook_deliveries)");
 
-        assertThat(deliveryDao.deleteOlderThanRetention()).isEqualTo(1);
+        jdbcClient.sql("INSERT INTO webhook_block_state VALUES ('all', 'RULE_BLOCKED', 'old', CURRENT_TIMESTAMP - INTERVAL '31 days'),"
+                + " ('all', 'RULE_BLOCKED', 'recent', CURRENT_TIMESTAMP)").update();
+
+        assertThat(deliveryDao.deleteOlderThanRetention().deleted()).isEqualTo(2);
+        assertThat(jdbcClient.sql("SELECT trim(package_key) FROM webhook_block_state").query(String.class).list())
+                .containsExactly("recent");
+    }
+
+    // The query of docs/webhooks.md, on the last day of the retention.
+    @Test
+    void anOldEventSentAgainByHandIsNotPurged() {
+        answer(204);
+        deliveryDao.insert(delivery("all"));
+        age("status = 'PENDING'");
+        jdbcClient.sql("UPDATE webhook_deliveries SET status = 'FAILED', attempts = 10").update();
+        jdbcClient.sql("UPDATE webhook_deliveries SET status = 'PENDING', attempts = 0, next_attempt_at = now()"
+                + " WHERE status = 'FAILED' AND endpoint = 'all'").update();
+
+        assertThat(deliveryDao.deleteOlderThanRetention().deleted()).isZero();
+        send();
+        assertThat(status()).isEqualTo("SENT/1");
+    }
+
+    private void age(String where) {
+        jdbcClient.sql("UPDATE webhook_deliveries SET created_at = created_at - INTERVAL '31 days',"
+                + " updated_at = updated_at - INTERVAL '31 days', next_attempt_at = next_attempt_at - INTERVAL '31 days'"
+                + " WHERE " + where).update();
+    }
+
+    private WebhookBacklog backlog(MeterRegistry registry) {
+        return new WebhookBacklog(endpoints, deliveryDao, registry);
+    }
+
+    @Test
+    void theBacklogIsMeasuredByApiRemovedOnesIncluded() {
+        deliveryDao.insert(delivery("all"));
+        deliveryDao.insert(delivery("all"));
+        deliveryDao.insert(delivery("renamed"));
+        jdbcClient.sql("UPDATE webhook_deliveries SET created_at = created_at - INTERVAL '1 hour' WHERE endpoint = 'all'").update();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        WebhookBacklog backlog = backlog(registry);
+
+        assertThat(backlog).isNotNull();
+        assertThat(pending(registry, "all")).isEqualTo(2);
+        assertThat(pending(registry, "quiet")).isZero();
+        assertThat(pending(registry, Metrics.SERVICE_REMOVED)).isEqualTo(1);
+        assertThat(registry.get(Metrics.WEBHOOK_PENDING_AGE_METRIC).tag(Metrics.TAG_SERVICE, "all").gauge().value())
+                .isBetween(3600.0, 3700.0);
+    }
+
+    private static double pending(MeterRegistry registry, String service) {
+        return registry.get(Metrics.WEBHOOK_PENDING_METRIC).tag(Metrics.TAG_SERVICE, service).gauge().value();
+    }
+
+    @Test
+    void anEventPurgedBeforeBeingReceivedIsCounted() {
+        deliveryDao.insert(delivery("renamed"));
+        age("endpoint = 'renamed'");
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+        backlog(registry).purge();
+
+        assertThat(jdbcClient.sql("SELECT count(*) FROM webhook_deliveries").query(Long.class).single()).isZero();
+        assertThat(registry.get(Metrics.WEBHOOK_DELIVERIES_METRIC).tag(Metrics.TAG_SERVICE, Metrics.SERVICE_REMOVED)
+                .tag(Metrics.TAG_RESULT, Metrics.RESULT_EXPIRED).counter().count()).isEqualTo(1);
+    }
+
+    @Test
+    void stoppingWaitsForTheCurrentCallAndGivesTheRestBack() throws Exception {
+        CountDownLatch called = new CountDownLatch(1);
+        CountDownLatch answered = new CountDownLatch(1);
+        WebhookClient slow = mock(WebhookClient.class);
+        when(slow.post(any(), anyString())).thenAnswer(call -> {
+            called.countDown();
+            answered.await();
+            return new WebhookClient.Result(WebhookClient.Outcome.SENT, null);
+        });
+        for (int i = 0; i < WebhookSender.BATCH_SIZE + 5; i++) {
+            deliveryDao.insert(delivery("all"));
+        }
+        WebhookSender stopped = new WebhookSender(endpoints, deliveryDao, slow, new SimpleMeterRegistry());
+        stopped.sendPending();
+        assertThat(called.await(5, TimeUnit.SECONDS)).isTrue();
+
+        CompletableFuture<Void> stop = CompletableFuture.runAsync(() -> {
+            try {
+                stopped.stop();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Thread.sleep(300);
+        assertThat(stop).isNotDone();
+        answered.countDown();
+        stop.get(5, TimeUnit.SECONDS);
+        stopped.sendPending();
+
+        assertThat(jdbcClient.sql("SELECT status || '/' || attempts || '/' || (locked_until IS NULL) || '/' || count(*)"
+                + " FROM webhook_deliveries GROUP BY status, attempts, locked_until IS NULL ORDER BY 1").query(String.class).list())
+                .containsExactly("PENDING/0/true/24", "SENT/1/true/1");
+        verify(slow, times(1)).post(any(), anyString());
+    }
+
+    @Test
+    void everyResultIsCountedAndEveryCallTimed() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        WebhookSender counted = new WebhookSender(endpoints, deliveryDao, client, registry);
+        for (int code : new int[] {204, 503, 400}) {
+            jdbcClient.sql("DELETE FROM webhook_deliveries").update();
+            answer(code);
+            deliveryDao.insert(delivery("all"));
+            counted.sendPending("all", properties.endpoints().get("all"));
+        }
+
+        for (String result : List.of(Metrics.RESULT_SENT, Metrics.RESULT_RETRY, Metrics.RESULT_FAILED)) {
+            assertThat(registry.get(Metrics.WEBHOOK_DELIVERIES_METRIC).tag(Metrics.TAG_SERVICE, "all")
+                    .tag(Metrics.TAG_RESULT, result).counter().count()).as(result).isEqualTo(1);
+        }
+        assertThat(registry.get(Metrics.WEBHOOK_CALL_METRIC).tag(Metrics.TAG_SERVICE, "all").timer().count()).isEqualTo(3);
+    }
+
+    @Test
+    void aBlockingServiceIsReportedWhateverItsModeAndAfterALongStop() {
+        for (String service : List.of("gatekeeper", "strict")) {
+            allowed("wh-" + service);
+            verdict(service, "wh-" + service, 2);
+        }
+        audited("wh-stopped", "ALLOW", "https://r/a.tgz", Instant.now().minus(4, ChronoUnit.DAYS));
+        verdict("guardian", "wh-stopped", 3 * 24 * 60);
+
+        lateVerdicts.reportLateVerdicts();
+
+        assertThat(packageNames("all")).containsExactly("wh-gatekeeper", "wh-stopped", "wh-strict");
     }
 }

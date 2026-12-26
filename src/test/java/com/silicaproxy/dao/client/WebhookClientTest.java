@@ -16,6 +16,7 @@
 
 package com.silicaproxy.dao.client;
 
+import com.silicaproxy.config.NonProxyAwareProxySelector;
 import com.silicaproxy.dao.client.WebhookClient.Outcome;
 import com.silicaproxy.dao.client.WebhookClient.Result;
 import com.silicaproxy.properties.WebhookProperties.Endpoint;
@@ -25,6 +26,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.http.HttpClient;
@@ -88,6 +91,25 @@ class WebhookClientTest {
 
         assertThat(result.outcome()).isEqualTo(Outcome.RETRY);
         assertThat(result.error()).contains("ConnectException");
+    }
+
+    private static Result postPublic(WebhookClient client, String url) {
+        return client.post(new Endpoint(url, null, true, true, true, true, true, 0, false, false), "{}");
+    }
+
+    @Test
+    void behindTheCorporateProxyAHostOnlyItKnowsIsAccepted() throws Exception {
+        String unknown = "http://only-the-proxy-knows.invalid/e";
+        try (ServerSocket proxy = server("HTTP/1.1 204 X\r\n\r\n")) {
+            WebhookClient proxied = new WebhookClient(HttpClient.newBuilder().proxy(new NonProxyAwareProxySelector(
+                    new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxy.getLocalPort())), "direct.invalid")).build());
+
+            assertThat(postPublic(proxied, "http://10.0.0.1/e").error()).contains("SSRF Blocked");
+            assertThat(postPublic(proxied, "http://localhost/e").error()).contains("SSRF Blocked");
+            assertThat(postPublic(proxied, "http://direct.invalid/e").error()).contains("Unable to resolve");
+            assertThat(postPublic(client, unknown).error()).contains("Unable to resolve");
+            assertThat(postPublic(proxied, unknown).outcome()).isEqualTo(Outcome.SENT);
+        }
     }
 
     @ParameterizedTest

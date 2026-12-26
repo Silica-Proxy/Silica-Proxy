@@ -19,9 +19,17 @@ package com.silicaproxy.model.dto;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
-/** Row of {@code DecisionDao.findAdvisoryCandidates} : blocks when {@code matched}, or when its ranges match. */
+import java.util.List;
+
+/**
+ * Row of {@code DecisionDao.findAdvisoryCandidates} : blocks the {@code matchedVersions} of the package, and those in
+ * its ranges.
+ */
 @NullMarked
-public record AdvisoryCandidate(String id, String source, @Nullable String summary, @Nullable Double cvss,
+public record AdvisoryCandidate(String packageName, String id, String source, @Nullable String summary, @Nullable Double cvss,
                                 boolean malware, boolean anomaly, String relatedIdsJson,
-                                boolean matched, String rangesJson) {
+                                List<String> matchedVersions, String rangesJson) {
+    public AdvisoryCandidate {
+        matchedVersions = List.copyOf(matchedVersions);
+    }
 }

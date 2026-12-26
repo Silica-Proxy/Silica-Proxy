@@ -55,6 +55,8 @@ abstract class WebhookIntegrationTestSupport extends BaseIntegrationTest {
         }
         registry.add("silicaproxy.webhooks.endpoints.all.api-key", () -> "hook-key");
         registry.add("silicaproxy.gitops.enabled", () -> "false");
+        // Runs as soon as the application starts : an analysis overtaken by a synchronization is dropped.
+        registry.add("silicaproxy.osv-incremental.enabled", () -> "false");
     }
 
     @BeforeEach

@@ -23,6 +23,7 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
+import java.net.Proxy;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -61,10 +62,25 @@ public class WebhookClient {
         }
     }
 
+    private void validateHost(String url) {
+        if (isProxied(URI.create(url))) {
+            SsrfValidator.validatePublicHostBehindProxy(url);
+        } else {
+            SsrfValidator.validatePublicHost(url);
+        }
+    }
+
+    // False too for a host of corporate-proxy.non-proxy-hosts.
+    private boolean isProxied(URI uri) {
+        return httpClient.proxy().stream()
+                .flatMap(selector -> selector.select(uri).stream())
+                .anyMatch(proxy -> proxy.type() != Proxy.Type.DIRECT);
+    }
+
     public Result post(Endpoint endpoint, String json) {
         try {
             if (!endpoint.allowInternalNetwork()) {
-                SsrfValidator.validatePublicHost(endpoint.url());
+                validateHost(endpoint.url());
             }
             HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint.url()))
                     .version(HttpClient.Version.HTTP_1_1)

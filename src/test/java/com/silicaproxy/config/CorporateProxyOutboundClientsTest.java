@@ -329,9 +329,9 @@ class CorporateProxyOutboundClientsTest {
     void shouldCallWebhooksThroughSquid() throws Exception {
         wireMock.stubFor(post(urlEqualTo("/hook")).willReturn(aResponse().withStatus(204)));
 
-        // This host name is only known to Squid.
+        // This host name is only known to Squid : no need for allow-internal-network.
         WebhookClient.Result result = webhookClient.post(new WebhookProperties.Endpoint(
-                "http://host.testcontainers.internal:" + wireMock.port() + "/hook", null, true, true, true, true, true, 0, true,
+                "http://host.testcontainers.internal:" + wireMock.port() + "/hook", null, true, true, true, true, true, 0, false,
                 false), "{}");
 
         assertThat(result.outcome()).isEqualTo(WebhookClient.Outcome.SENT);

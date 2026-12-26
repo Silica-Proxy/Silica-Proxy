@@ -24,6 +24,7 @@ import com.silicaproxy.properties.WebhookProperties;
 import com.silicaproxy.properties.WebhookProperties.Endpoint;
 import jakarta.annotation.PostConstruct;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -32,6 +33,7 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** The APIs to call : none in observation mode, where no event is created nor sent. */
@@ -88,8 +90,23 @@ public class WebhookEndpoints {
         if (host == null || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
             throw new IllegalStateException(property + " must be an absolute http or https URL.");
         }
+        validateApiKey(name, endpoint.apiKey(), uri);
         if (!endpoint.allowInternalNetwork() && isInternalLiteral(host)) {
             throw new IllegalStateException(property + " is an internal address : set allow-internal-network to true to allow it.");
+        }
+    }
+
+    private static void validateApiKey(String name, @Nullable String apiKey, URI uri) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return;
+        }
+        // The value is never shown. A key read from a file often ends with a line break.
+        if (!apiKey.chars().allMatch(c -> c >= ' ' && c <= '~')) {
+            throw new IllegalStateException("silicaproxy.webhooks.endpoints." + name
+                    + ".api-key contains a line break or a character not allowed in an HTTP header.");
+        }
+        if ("http".equalsIgnoreCase(uri.getScheme())) {
+            LOG.warn("Webhook '{}' : the api-key is sent in clear text, use an https URL.", name);
         }
     }
 
@@ -99,6 +116,11 @@ public class WebhookEndpoints {
         } catch (IllegalArgumentException e) {
             return false;
         }
+    }
+
+    /** Every configured API, those that are switched off included. */
+    public Set<String> configuredNames() {
+        return Set.copyOf(configured.keySet());
     }
 
     public Map<String, Endpoint> active() {

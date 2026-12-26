@@ -28,8 +28,9 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.stream.Collectors;
 
 /** State of the analysis of the downloads already allowed : what was analysed, and what was reported. */
 @Repository
@@ -77,21 +78,31 @@ public class WebhookAnalysisDao {
                 .update();
     }
 
-    /** Names of the APIs that already had their first analysis of this kind. */
-    public Set<String> endpointsAnalysed(Analysis analysis) {
-        return Set.copyOf(jdbcClient.sql("SELECT endpoint FROM webhook_endpoint_state WHERE " + passColumn(analysis)
-                + " IS NOT NULL").query(String.class).list());
+    /** Last analysis of this kind each API took part in ; an API that never had one is absent. */
+    public Map<String, Instant> lastAnalysisByEndpoint(Analysis analysis) {
+        record Pass(String endpoint, Instant at) {
+        }
+        String column = analysis == Analysis.FULL ? "cve_pass_at" : "malware_pass_at";
+        return jdbcClient.sql("SELECT endpoint, " + column + " AS at FROM webhook_endpoint_state WHERE " + column + " IS NOT NULL")
+                .query((rs, rowNum) -> new Pass(rs.getString("endpoint"), rs.getTimestamp("at").toInstant()))
+                // Not JdbcClient's own stream(), which keeps its connection until it is closed.
+                .list().stream()
+                .collect(Collectors.toUnmodifiableMap(Pass::endpoint, Pass::at));
     }
 
-    /** A FULL analysis covers the malware too. */
-    public void saveFirstPass(Analysis analysis, Collection<String> endpoints) {
+    /**
+     * Records that {@code endpoints} took part in an analysis ; a FULL one covers the malware too. Called in the
+     * transaction of {@link #saveReported}, so both carry the same time : what is reported later than the last
+     * analysis of an API was reported without it.
+     */
+    public void saveParticipation(Analysis analysis, Collection<String> endpoints) {
         for (String endpoint : endpoints) {
             jdbcClient.sql("""
                     INSERT INTO webhook_endpoint_state AS state (endpoint, malware_pass_at, cve_pass_at)
                     VALUES (:endpoint, CURRENT_TIMESTAMP, CASE WHEN :full THEN CURRENT_TIMESTAMP END)
                     ON CONFLICT (endpoint) DO UPDATE
-                    SET malware_pass_at = COALESCE(state.malware_pass_at, EXCLUDED.malware_pass_at),
-                        cve_pass_at = COALESCE(state.cve_pass_at, EXCLUDED.cve_pass_at)
+                    SET malware_pass_at = EXCLUDED.malware_pass_at,
+                        cve_pass_at = COALESCE(EXCLUDED.cve_pass_at, state.cve_pass_at)
                     """)
                     .param("endpoint", endpoint)
                     .param("full", analysis == Analysis.FULL)
@@ -99,12 +110,8 @@ public class WebhookAnalysisDao {
         }
     }
 
-    private static String passColumn(Analysis analysis) {
-        return analysis == Analysis.FULL ? "cve_pass_at" : "malware_pass_at";
-    }
-
     /** An advisory already reported for a version, with the other ids it is known under. */
-    public record ReportedAdvisory(String id, boolean malware, List<String> relatedIds) {
+    public record ReportedAdvisory(String id, boolean malware, List<String> relatedIds, Instant reportedAt) {
         public ReportedAdvisory {
             relatedIds = List.copyOf(relatedIds);
         }
@@ -112,14 +119,15 @@ public class WebhookAnalysisDao {
 
     public List<ReportedAdvisory> findReported(PackageVersion pkg) {
         return jdbcClient.sql("""
-                SELECT advisory_id, malware, related_ids::text AS related FROM webhook_reported_advisories
+                SELECT advisory_id, malware, related_ids::text AS related, reported_at FROM webhook_reported_advisories
                 WHERE package_name = :name AND ecosystem = :ecosystem AND package_version = :version
                 """)
                 .param("name", pkg.packageName())
                 .param("ecosystem", pkg.ecosystem())
                 .param("version", pkg.packageVersion())
                 .query((rs, rowNum) -> new ReportedAdvisory(rs.getString("advisory_id"), rs.getBoolean("malware"),
-                        List.of(objectMapper.readValue(rs.getString("related"), String[].class))))
+                        List.of(objectMapper.readValue(rs.getString("related"), String[].class)),
+                        rs.getTimestamp("reported_at").toInstant()))
                 .list();
     }
 
@@ -131,7 +139,9 @@ public class WebhookAnalysisDao {
                 FROM unnest(CAST(:ids AS text[]), CAST(:malware AS text[]), CAST(:related AS text[])) AS a(id, malware, related)
                 GROUP BY a.id
                 ON CONFLICT (package_name, ecosystem, package_version, advisory_id) DO UPDATE
-                SET malware = known.malware OR EXCLUDED.malware, related_ids = EXCLUDED.related_ids
+                SET malware = known.malware OR EXCLUDED.malware, related_ids = EXCLUDED.related_ids,
+                    reported_at = CASE WHEN EXCLUDED.malware AND NOT known.malware THEN EXCLUDED.reported_at
+                                       ELSE known.reported_at END
                 """)
                 .param("ecosystem", pkg.ecosystem())
                 .param("name", pkg.packageName())
@@ -151,24 +161,27 @@ public class WebhookAnalysisDao {
         }
     }
 
-    // The audit log is written asynchronously : a verdict is only looked at once a minute old. One older
-    // than a day dates from when no API was configured.
-    public List<UncheckedVerdict> findUncheckedVerdicts() {
+    // The audit log is written asynchronously : a verdict is only looked at once a minute old. One older than
+    // the window is of no use : no download of the window could precede it.
+    public List<UncheckedVerdict> findUncheckedVerdicts(Instant since) {
         return jdbcClient.sql("""
                 SELECT id, service_name, ecosystem, package_name, package_version, COALESCE(reason, '') AS reason
                 FROM external_validation_verdicts
                 WHERE webhook_checked_at IS NULL
-                  AND created_at BETWEEN CURRENT_TIMESTAMP - INTERVAL '1 day' AND CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                  AND created_at BETWEEN :since AND CURRENT_TIMESTAMP - INTERVAL '1 minute'
                 ORDER BY created_at
                 LIMIT 1000
                 """)
+                .param("since", Timestamp.from(since))
                 .query(UncheckedVerdict.class)
                 .list();
     }
 
-    public void markVerdictChecked(long id) {
-        jdbcClient.sql("UPDATE external_validation_verdicts SET webhook_checked_at = CURRENT_TIMESTAMP WHERE id = :id")
+    /** False when another instance already did : the verdict must not be reported twice. */
+    public boolean markVerdictChecked(long id) {
+        return jdbcClient.sql("UPDATE external_validation_verdicts SET webhook_checked_at = CURRENT_TIMESTAMP"
+                + " WHERE id = :id AND webhook_checked_at IS NULL")
                 .param("id", id)
-                .update();
+                .update() > 0;
     }
 }
