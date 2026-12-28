@@ -126,6 +126,19 @@ A company rule added afterwards raises no event, and neither does a withdrawn ad
 
 The check reads `proxy_audit_logs`: if you delete old partitions, the window is shorter than `lookback-days`.
 
+### Listing the dangerous downloads
+
+`GET /api/admin/downloads/dangerous` ([API](api.md)) lists the versions found by this check, with their downloads and
+clients. Before relying on it:
+
+- **The check only runs for the webhooks**: at least one active API must want `DANGER_ALREADY_DOWNLOADED`, and never in
+  [observation mode](observation-mode.md). `analysis.active` tells whether it runs.
+- **Listed does not mean notified**: the CVEs recorded by the first analysis were never sent.
+- **Late verdicts of external services are not listed**, only the advisories. Look for `DANGER_ALREADY_DOWNLOADED` in the
+  [journal](#lost-events) instead.
+- It is a history: a withdrawn advisory, or a version allowed since by a company rule, stays listed.
+- Only the versions downloaded in the requested window (92 days at most) are listed, even with a longer `lookback-days`.
+
 ## Repeated blocks
 
 A build that fails retries often. The same block (API, event, package, version) is sent again only after
@@ -135,7 +148,16 @@ A build that fails retries often. The same block (API, event, package, version) 
 
 An event given up is logged as `ERROR` and counted in `silicaproxy.webhook.deliveries{result="FAILED"}`: put an
 alert on it. An advisory is reported only once, so a lost `DANGER_ALREADY_DOWNLOADED` does not come back by
-itself. Once the API is fixed, send the events again (they are kept 30 days):
+itself. `GET /api/admin/webhooks/deliveries?status=FAILED` ([API](api.md)) lists the events given up, with their last
+error (the last 24 hours unless `from` is set). Once the API is fixed, send them again (they are kept 30 days):
+
+```bash
+# Every event given up for the API "purge" ; add &id=... for a single one (ACTION key)
+curl -X POST -H "Authorization: Bearer $KEY" \
+  "http://localhost:8080/api/webhooks/deliveries/retry?endpoint=purge"
+```
+
+Refused with a `409` when the API is not active. The same thing in SQL:
 
 ```sql
 UPDATE webhook_deliveries
