@@ -38,6 +38,6 @@ public class WebMvcConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         // Order matters : the key is checked first, so an unauthenticated request never takes an admin slot.
         registry.addInterceptor(apiKeyInterceptor);
-        registry.addInterceptor(adminApiConcurrencyInterceptor).addPathPatterns("/api/admin/**");
+        registry.addInterceptor(adminApiConcurrencyInterceptor).addPathPatterns("/api/admin/**", "/api/webhooks/**");
     }
 }

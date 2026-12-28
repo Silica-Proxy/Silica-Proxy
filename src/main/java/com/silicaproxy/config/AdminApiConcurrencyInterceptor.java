@@ -33,8 +33,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Caps the admin API requests served at the same time (silicaproxy.admin-api.max-concurrent-requests) :
- * they share the connection pool with the proxy decisions. Registered for /api/admin/** after the API
- * key check, so an unauthenticated request never takes a slot. Over the cap, after a short wait : 429.
+ * they share the connection pool with the proxy decisions. Registered for /api/admin/** and
+ * /api/webhooks/** after the API key check, so an unauthenticated request never takes a slot. Over the cap, after a short wait : 429.
  */
 @Component
 @NullMarked

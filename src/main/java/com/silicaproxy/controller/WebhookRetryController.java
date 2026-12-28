@@ -19,6 +19,7 @@ package com.silicaproxy.controller;
 import com.silicaproxy.config.ApiKeyScope;
 import com.silicaproxy.config.RequiresApiKey;
 import com.silicaproxy.dao.webhook.WebhookDeliveryDao;
+import com.silicaproxy.properties.AdminApiProperties;
 import com.silicaproxy.properties.EnforcementProperties;
 import com.silicaproxy.service.webhook.WebhookEndpoints;
 import org.jspecify.annotations.NullMarked;
@@ -36,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * {@code POST /api/webhooks/deliveries/retry?endpoint=&id=} : sends again the events given up ({@code FAILED}) for an
  * API, all of them or only {@code id}. Idempotent : an event already pending or sent is left alone.
+ * Bounded like the admin API (silicaproxy.admin-api) : 503 past the query timeout, 429 past the requests in progress.
  */
 @RestController
 @RequestMapping("/api/webhooks/deliveries")
@@ -47,11 +49,14 @@ public class WebhookRetryController {
     private final WebhookEndpoints endpoints;
     private final EnforcementProperties enforcement;
     private final WebhookDeliveryDao deliveryDao;
+    private final AdminApiProperties limits;
 
-    public WebhookRetryController(WebhookEndpoints endpoints, EnforcementProperties enforcement, WebhookDeliveryDao deliveryDao) {
+    public WebhookRetryController(WebhookEndpoints endpoints, EnforcementProperties enforcement, WebhookDeliveryDao deliveryDao,
+            AdminApiProperties limits) {
         this.endpoints = endpoints;
         this.enforcement = enforcement;
         this.deliveryDao = deliveryDao;
+        this.limits = limits;
     }
 
     /** Number of events put back in the queue, 0 when none was {@code FAILED}. */
@@ -71,7 +76,7 @@ public class WebhookRetryController {
                     : "Webhook '" + endpoint + "' is not active (unknown or switched off): its events would never be sent";
             return ResponseEntity.of(ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail)).build();
         }
-        int requeued = deliveryDao.retryFailed(endpoint, id);
+        int requeued = deliveryDao.retryFailed(endpoint, id, limits.queryTimeoutSeconds());
         LOG.info("Webhook '{}' : {} event(s) given up put back in the queue", endpoint, requeued);
         return ResponseEntity.ok(new RetryResult(endpoint, requeued));
     }

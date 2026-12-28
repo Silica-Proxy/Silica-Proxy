@@ -24,7 +24,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
 
 /**
- * Limits of the read-only admin API (/api/admin/**). It shares the database and the connection pool
+ * Limits of the read-only admin API (/api/admin/**) and of the webhook retry (/api/webhooks/**). It shares the database and the connection pool
  * with the proxy decisions : its queries are bounded in time and in number so they never starve them.
  */
 @ConfigurationProperties(prefix = "silicaproxy.admin-api")

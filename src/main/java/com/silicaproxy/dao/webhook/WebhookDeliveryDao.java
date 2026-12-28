@@ -166,16 +166,19 @@ public class WebhookDeliveryDao {
                 .update();
     }
 
-    /** Puts the events given up for an API back in the queue, all of them or only {@code id} ; returns their number. */
-    public int retryFailed(String endpoint, @Nullable Long id) {
+    /**
+     * Puts the events given up for an API back in the queue, all of them or only {@code id} ; returns their number.
+     * Cancelled past {@code timeoutSeconds} : nothing is changed then.
+     */
+    public int retryFailed(String endpoint, @Nullable Long id, int timeoutSeconds) {
         String sql = """
                 UPDATE webhook_deliveries
                 SET status = 'PENDING', attempts = 0, next_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 WHERE status = 'FAILED' AND endpoint = :endpoint
                 """;
         return id == null
-                ? jdbcClient.sql(sql).param("endpoint", endpoint).update()
-                : jdbcClient.sql(sql + " AND id = :id").param("endpoint", endpoint).param("id", id).update();
+                ? jdbcClient.sql(sql).withQueryTimeout(timeoutSeconds).param("endpoint", endpoint).update()
+                : jdbcClient.sql(sql + " AND id = :id").withQueryTimeout(timeoutSeconds).param("endpoint", endpoint).param("id", id).update();
     }
 
     // attempts : ignored if the reservation expired and another instance took the event meanwhile.
