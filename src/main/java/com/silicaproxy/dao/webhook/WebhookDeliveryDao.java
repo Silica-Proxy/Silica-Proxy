@@ -19,6 +19,7 @@ package com.silicaproxy.dao.webhook;
 import com.silicaproxy.model.dto.WebhookEventType;
 import io.micrometer.core.annotation.Timed;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -163,6 +164,18 @@ public class WebhookDeliveryDao {
                 .param("id", delivery.id())
                 .param("attempts", delivery.attempts())
                 .update();
+    }
+
+    /** Puts the events given up for an API back in the queue, all of them or only {@code id} ; returns their number. */
+    public int retryFailed(String endpoint, @Nullable Long id) {
+        String sql = """
+                UPDATE webhook_deliveries
+                SET status = 'PENDING', attempts = 0, next_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE status = 'FAILED' AND endpoint = :endpoint
+                """;
+        return id == null
+                ? jdbcClient.sql(sql).param("endpoint", endpoint).update()
+                : jdbcClient.sql(sql + " AND id = :id").param("endpoint", endpoint).param("id", id).update();
     }
 
     // attempts : ignored if the reservation expired and another instance took the event meanwhile.
