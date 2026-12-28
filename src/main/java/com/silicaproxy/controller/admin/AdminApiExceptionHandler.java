@@ -16,10 +16,12 @@
 
 package com.silicaproxy.controller.admin;
 
+import com.silicaproxy.controller.WebhookRetryController;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -29,10 +31,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.sql.SQLException;
 
 /**
- * Admin API errors : a query cancelled by its timeout (silicaproxy.admin-api.query-timeout-seconds) is
+ * Errors of the admin API and of the webhook retry : a query cancelled by its timeout (silicaproxy.admin-api.query-timeout-seconds) is
  * answered 503 with a hint, and an explicit status (404) is kept, rather than the generic 500.
  */
-@RestControllerAdvice(basePackageClasses = AdminApiExceptionHandler.class)
+@RestControllerAdvice(basePackageClasses = AdminApiExceptionHandler.class, assignableTypes = WebhookRetryController.class)
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class AdminApiExceptionHandler {
 
@@ -47,10 +49,12 @@ public class AdminApiExceptionHandler {
     }
 
     @ExceptionHandler(DataAccessException.class)
-    public ProblemDetail dataAccess(DataAccessException e) {
+    public ProblemDetail dataAccess(DataAccessException e, HttpMethod method) {
         if (e instanceof QueryTimeoutException || isQueryCanceled(e)) {
             return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
-                    "The query took too long and was cancelled: narrow the time window or the filters");
+                    HttpMethod.GET.equals(method)
+                            ? "The query took too long and was cancelled: narrow the time window or the filters"
+                            : "The update took too long and was cancelled: nothing was changed, try again later");
         }
         throw e;
     }
