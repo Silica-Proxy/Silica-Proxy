@@ -216,17 +216,6 @@ public class SyncStatusDao {
                 .update();
     }
 
-    @Timed(value = "silicaproxy.dao.syncstatus.findlaststarttime",
-            description = "Duration of reading the last start time of a sync task",
-            percentiles = {0.5, 0.9, 0.95, 0.99})
-    public Optional<Instant> findLastStartTime(String taskId) {
-        return jdbcClient.sql("SELECT last_start_time FROM sync_status WHERE job_id = :jobId")
-                .param("jobId", taskId)
-                .query(Timestamp.class)
-                .optional()
-                .map(Timestamp::toInstant);
-    }
-
     @Timed(value = "silicaproxy.dao.syncstatus.findlastendtime",
             description = "Duration of reading the last end time of a sync task",
             percentiles = {0.5, 0.9, 0.95, 0.99})
@@ -238,23 +227,22 @@ public class SyncStatusDao {
                 .flatMap(ts -> ts != null ? java.util.Optional.of(ts.toInstant()) : java.util.Optional.empty());
     }
 
+    // Start, end and duration all use the database clock : mixed with the JVM's, a duration could be negative.
     @Transactional
     @Timed(value = "silicaproxy.dao.syncstatus.completetask",
             description = "Duration of marking a sync task as completed",
             percentiles = {0.5, 0.9, 0.95, 0.99})
-    public void completeTask(String taskId, Instant endTime, @Nullable Long durationMs, @Nullable Instant nextRunTime) {
+    public void completeTask(String taskId, @Nullable Instant nextRunTime) {
         jdbcClient.sql("""
                 UPDATE sync_status
                 SET status = 'SUCCESS',
-                    last_end_time = :endTime,
-                    duration_ms = :durationMs,
+                    last_end_time = CURRENT_TIMESTAMP,
+                    duration_ms = ROUND(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_start_time)) * 1000)::BIGINT,
                     next_run_time = :nextRunTime,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE job_id = :jobId
                 """)
                 .param("jobId", taskId)
-                .param("endTime", Timestamp.from(endTime))
-                .param("durationMs", durationMs)
                 .param("nextRunTime", nextRunTime != null ? Timestamp.from(nextRunTime) : null)
                 .update();
     }
@@ -263,20 +251,18 @@ public class SyncStatusDao {
     @Timed(value = "silicaproxy.dao.syncstatus.failtask",
             description = "Duration of marking a sync task as failed",
             percentiles = {0.5, 0.9, 0.95, 0.99})
-    public void failTask(String taskId, Instant endTime, @Nullable Long durationMs, @Nullable String errorMessage, @Nullable Instant nextRunTime) {
+    public void failTask(String taskId, @Nullable String errorMessage, @Nullable Instant nextRunTime) {
         jdbcClient.sql("""
                 UPDATE sync_status
                 SET status = 'FAILED',
-                    last_end_time = :endTime,
-                    duration_ms = :durationMs,
+                    last_end_time = CURRENT_TIMESTAMP,
+                    duration_ms = ROUND(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_start_time)) * 1000)::BIGINT,
                     error_message = :errorMessage,
                     next_run_time = :nextRunTime,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE job_id = :jobId
                 """)
                 .param("jobId", taskId)
-                .param("endTime", Timestamp.from(endTime))
-                .param("durationMs", durationMs)
                 .param("errorMessage", errorMessage)
                 .param("nextRunTime", nextRunTime != null ? Timestamp.from(nextRunTime) : null)
                 .update();
