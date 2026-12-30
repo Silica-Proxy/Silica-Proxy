@@ -21,6 +21,8 @@ import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.web.server.PortInUseException;
+import org.springframework.boot.web.server.WebServerException;
 import org.springframework.boot.web.server.context.WebServerInitializedEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.http.HttpHeaders;
@@ -37,6 +39,7 @@ import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -65,9 +68,13 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
     private static final int MAX_LINE_LENGTH = 8192;
     private static final int MAX_HEADER_LINES = 100;
 
+    // Maximum queue of pending connections : the ServerSocket default, required by the constructor taking an address.
+    private static final int ACCEPT_BACKLOG = 50;
+
     private int proxyPort;
+    private final String bindAddress;
     private int tomcatPort;
-    private ServerSocket serverSocket;
+    private @Nullable ServerSocket serverSocket;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final AtomicBoolean started = new AtomicBoolean(false);
     private final SslMitmService sslMitmService;
@@ -87,6 +94,7 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
     public LoomProxyServer(SilicaProxyProperties properties, SslMitmService sslMitmService, MeterRegistry meterRegistry,
             ProxyConnectionRegistry connectionRegistry) {
         this.proxyPort = properties.proxy().port();
+        this.bindAddress = properties.proxy().bindAddress();
         this.connectionRegistry = connectionRegistry;
         this.sslMitmService = sslMitmService;
         this.headerReadTimeoutMs = properties.proxy().headerReadTimeoutSeconds() * 1000;
@@ -101,22 +109,40 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
     public void onApplicationEvent(WebServerInitializedEvent event) {
         if (started.compareAndSet(false, true)) {
             this.tomcatPort = event.getWebServer().getPort();
-            executor.submit(this::listen);
+            // Bound on the startup thread : a failure must stop the application, not leave it running without listening.
+            ServerSocket listener = bind();
+            this.serverSocket = listener;
+            this.proxyPort = listener.getLocalPort();
+            LOG.info("Loom TCP Proxy Server listening on {}:{}, forwarding to Tomcat on port {}", displayAddress(), proxyPort,
+                    tomcatPort);
+            executor.submit(() -> acceptConnections(listener));
         }
     }
 
-    private void listen() {
+    private ServerSocket bind() {
         try {
-            serverSocket = new ServerSocket(proxyPort);
-            this.proxyPort = serverSocket.getLocalPort();
-            LOG.info("Loom TCP Proxy Server listening on port {}, forwarding to Tomcat on port {}", proxyPort, tomcatPort);
+            // A null address means every interface, whereas InetAddress.getByName("") is the loopback.
+            InetAddress address = bindAddress.isBlank() ? null : InetAddress.getByName(bindAddress.strip());
+            return new ServerSocket(proxyPort, ACCEPT_BACKLOG, address);
+        } catch (IOException e) {
+            PortInUseException.throwIfPortBindingException(e, () -> proxyPort);
+            throw new WebServerException("Unable to listen on " + displayAddress() + ":" + proxyPort
+                    + " (silicaproxy.proxy.bind-address, silicaproxy.proxy.port)", e);
+        }
+    }
 
-            while (!serverSocket.isClosed()) {
-                Socket clientSocket = serverSocket.accept();
+    private String displayAddress() {
+        return bindAddress.isBlank() ? "*" : bindAddress.strip();
+    }
+
+    private void acceptConnections(ServerSocket listener) {
+        try {
+            while (!listener.isClosed()) {
+                Socket clientSocket = listener.accept();
                 executor.submit(() -> handleClient(clientSocket));
             }
         } catch (IOException e) {
-            if (serverSocket != null && !serverSocket.isClosed()) {
+            if (!listener.isClosed()) {
                 LOG.error("Error in TCP Proxy listener", e);
             }
         }
