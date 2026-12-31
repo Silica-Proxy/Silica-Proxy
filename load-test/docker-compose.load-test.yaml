@@ -1,6 +1,8 @@
 services:
   postgres-lt:
     image: 'postgres:18-alpine'
+    # Not PID 1: see postgresdb in docker/compose.yaml
+    init: true
     command:
       - 'postgres'
       - '-c'
@@ -22,7 +24,7 @@ services:
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U postgres -d security_db']
       interval: 2s
-      timeout: 2s
+      timeout: 5s
       retries: 10
 
   proxy-lt:
