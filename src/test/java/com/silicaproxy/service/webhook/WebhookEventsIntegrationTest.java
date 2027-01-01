@@ -33,6 +33,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 
@@ -89,6 +90,9 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
 
     @Autowired
     private LateVerdictService lateVerdicts;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @MockitoBean
     private ProxyStreamClient proxyStreamClient;
@@ -399,6 +403,36 @@ class WebhookEventsIntegrationTest extends WebhookIntegrationTestSupport {
         // Its reservation expired : the first instance no longer decides.
         deliveryDao.markSent(first.getFirst());
         assertThat(jdbcClient.sql("SELECT count(*) FROM webhook_deliveries WHERE status = 'SENT'").query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void aReservationNeverExceedsTheLimitWhateverThePlan() {
+        // Statistics of an almost empty table : PostgreSQL then prefers a nested loop, which runs a subquery once per row.
+        deliveryDao.insert(delivery("all"));
+        jdbcClient.sql("ANALYZE webhook_deliveries").update();
+        for (int i = 0; i < 29; i++) {
+            deliveryDao.insert(delivery("all"));
+        }
+
+        assertThat(deliveryDao.claim("all", 20, Duration.ofMinutes(5))).hasSize(20);
+    }
+
+    @Test
+    void eventsBeingReservedByAnotherInstanceAreSkipped() {
+        for (int i = 0; i < 30; i++) {
+            deliveryDao.insert(delivery("all"));
+        }
+
+        transactionTemplate.executeWithoutResult(status -> {
+            List<ClaimedDelivery> first = deliveryDao.claim("all", 20, Duration.ofMinutes(5));
+            // Another thread, so another connection : the first reservation is not committed yet.
+            List<ClaimedDelivery> second = CompletableFuture
+                    .supplyAsync(() -> deliveryDao.claim("all", 20, Duration.ofMinutes(5)))
+                    .orTimeout(10, TimeUnit.SECONDS).join();
+
+            assertThat(first).hasSize(20);
+            assertThat(second).hasSize(10).doesNotContainAnyElementsOf(first);
+        });
     }
 
     private void verdict(String service, String name, int minutesAgo) {

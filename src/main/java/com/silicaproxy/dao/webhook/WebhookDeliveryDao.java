@@ -91,15 +91,15 @@ public class WebhookDeliveryDao {
                 .update() > 0;
     }
 
-    /** Reserves the next events of an API : no other instance takes them before {@code lease} is over. */
+    /**
+     * Reserves the next events of an API : no other instance takes them before {@code lease} is over. The selection is
+     * materialized : as a plain subquery, PostgreSQL may run it once per row, each time taking events beyond the limit.
+     */
     @Timed(value = "silicaproxy.dao.webhook.claim", description = "Duration of reserving events to send",
             percentiles = {0.5, 0.9, 0.95, 0.99})
     public List<ClaimedDelivery> claim(String endpoint, int limit, Duration lease) {
         return jdbcClient.sql("""
-                UPDATE webhook_deliveries
-                SET locked_until = CURRENT_TIMESTAMP + make_interval(secs => :leaseSeconds),
-                    attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
-                WHERE id IN (
+                WITH due AS MATERIALIZED (
                     SELECT id FROM webhook_deliveries
                     WHERE endpoint = :endpoint AND status = 'PENDING' AND next_attempt_at <= CURRENT_TIMESTAMP
                       AND (locked_until IS NULL OR locked_until < CURRENT_TIMESTAMP)
@@ -107,6 +107,10 @@ public class WebhookDeliveryDao {
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
                 )
+                UPDATE webhook_deliveries
+                SET locked_until = CURRENT_TIMESTAMP + make_interval(secs => :leaseSeconds),
+                    attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE id IN (SELECT id FROM due)
                 RETURNING id, event_id, event_type, payload, attempts
                 """)
                 .param("leaseSeconds", lease.toSeconds())
