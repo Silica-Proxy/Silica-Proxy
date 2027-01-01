@@ -22,6 +22,7 @@ import com.silicaproxy.config.RequiresApiKey;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao.BlockedVerdict;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao.CacheEntry;
+import com.silicaproxy.dao.admin.AdminExternalValidationDao.CallCount;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao.ServiceCount;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao.StatusCount;
 import com.silicaproxy.dao.admin.AdminExternalValidationDao.ValidationEvent;
@@ -39,6 +40,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -121,6 +123,23 @@ public class AdminSecurityDataController {
     @GetMapping("/external-validation/blocked-counts")
     public List<ServiceCount> blockedCounts() {
         return externalValidationDao.blockedVerdictCounts();
+    }
+
+    /**
+     * Exchanges with the external services over the window, the same whatever the instance that answers.
+     */
+    public record CallSummary(Instant from, Instant to, List<CallCount> rows) {
+        public CallSummary {
+            rows = List.copyOf(rows);
+        }
+    }
+
+    @RequiresApiKey(ApiKeyScope.READ)
+    @GetMapping("/external-validation/summary")
+    public CallSummary callSummary(@RequestParam(required = false) @Nullable String from,
+                                   @RequestParam(required = false) @Nullable String to) {
+        AdminParams.Window window = AdminParams.window(from, to);
+        return new CallSummary(window.from(), window.to(), externalValidationDao.callCounts(window.from(), window.to()));
     }
 
     @RequiresApiKey(ApiKeyScope.READ)

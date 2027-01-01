@@ -22,6 +22,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import io.micrometer.core.annotation.Timed;
 import org.springframework.stereotype.Repository;
 
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -63,6 +64,38 @@ public class AdminExternalValidationDao {
     public List<ServiceCount> blockedVerdictCounts() {
         return jdbc.sql("SELECT service_name, count(*) AS n FROM external_validation_verdicts GROUP BY service_name ORDER BY service_name")
                 .query((rs, n) -> new ServiceCount(rs.getString("service_name"), rs.getLong("n")))
+                .list();
+    }
+
+    /**
+     * Number of exchanges with one service that ended with {@code result}, named as in the
+     * {@code silicaproxy.external.validation.calls} counter : TRIGGERED, TRIGGER_ERROR, ALLOWED, BLOCKED, ERROR
+     * or UNKNOWN_VERDICT.
+     */
+    public record CallCount(String service, String mode, String result, long count) {
+    }
+
+    /**
+     * Counts the exchanges of the window in the validation history. Left out, as in the counter : the validations that
+     * expired without a callback, and the rejected callbacks.
+     */
+    public List<CallCount> callCounts(Instant from, Instant to) {
+        return jdbc.sql("""
+                SELECT service_name, mode,
+                       CASE WHEN event IN ('TRIGGERED', 'TRIGGER_ERROR') THEN event
+                            WHEN verdict IN ('ALLOWED', 'BLOCKED', 'ERROR') THEN verdict
+                            ELSE 'UNKNOWN_VERDICT' END AS result,
+                       count(*) AS n
+                FROM external_validation_events
+                WHERE occurred_at >= :from AND occurred_at < :to
+                  AND event IN ('TRIGGERED', 'TRIGGER_ERROR', 'ACK_VERDICT', 'CALLBACK', 'SYNC_RESULT')
+                GROUP BY 1, 2, 3
+                ORDER BY 1, 2, 3
+                """)
+                .param("from", Timestamp.from(from))
+                .param("to", Timestamp.from(to))
+                .query((rs, n) -> new CallCount(rs.getString("service_name"), rs.getString("mode"), rs.getString("result"),
+                        rs.getLong("n")))
                 .list();
     }
 

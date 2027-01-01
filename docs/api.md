@@ -61,6 +61,7 @@ effective configuration require the AUDIT key.
 | `GET /api/admin/vulnerabilities/severity-mappings` | READ | CVSS range of each severity level |
 | `GET /api/admin/external-validation/status-counts` | READ | Cached external validation results per service, mode and status |
 | `GET /api/admin/external-validation/blocked-counts` | READ | Permanent BLOCKED verdicts per service |
+| `GET /api/admin/external-validation/summary?from=&to=` | READ | Exchanges with each external service, as `{from, to, rows}` with rows `{service, mode, result, count}`. `result` is `TRIGGERED`, `TRIGGER_ERROR`, `ALLOWED`, `BLOCKED`, `ERROR` or `UNKNOWN_VERDICT`. Counted in the validation history (kept 90 days): the same on every instance, unlike the `silicaproxy.external.validation.calls` counter. Under overload the history may lose entries, so the counts can be slightly lower |
 | `GET /api/admin/external-validation/pending?limit=` | READ | Validations still `PENDING`, oldest first |
 | `GET /api/admin/external-validation/entries?ecosystem=&packageName=&version=` | READ | Cached results of one package |
 | `GET /api/admin/external-validation/verdicts?ecosystem=&package=&exactPackage=&limit=` | READ | Permanent BLOCKED verdicts |

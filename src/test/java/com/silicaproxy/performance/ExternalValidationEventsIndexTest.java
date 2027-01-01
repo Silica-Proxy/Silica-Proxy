@@ -131,6 +131,18 @@ class ExternalValidationEventsIndexTest extends BaseIntegrationTest {
         assertThat(plan).contains("idx_ext_validation_events_rejected").doesNotContain("Seq Scan");
     }
 
+    // AdminExternalValidationDao.callCounts() : the last 24 hours.
+    @Test
+    void callCountsUseTheOccurredAtIndex() {
+        String plan = explain("""
+                SELECT service_name, mode, count(*) FROM external_validation_events
+                WHERE occurred_at >= now() - INTERVAL '1 day' AND occurred_at < now()
+                  AND event IN ('TRIGGERED', 'TRIGGER_ERROR', 'ACK_VERDICT', 'CALLBACK', 'SYNC_RESULT')
+                GROUP BY 1, 2
+                """);
+        assertThat(plan).contains("idx_ext_validation_events_occurred_at").doesNotContain("Seq Scan");
+    }
+
     // ExternalValidationEventDao.deleteOlderThanRetention() : the 90-day purge, every minute.
     @Test
     void purgeUsesTheOccurredAtIndex() {
