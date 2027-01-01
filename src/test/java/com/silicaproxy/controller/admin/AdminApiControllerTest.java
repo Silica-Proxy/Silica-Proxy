@@ -28,6 +28,8 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -229,6 +231,42 @@ class AdminApiControllerTest extends BaseIntegrationTest {
         get("/api/admin/vulnerabilities/malware?ecosystem=npm&limit=1000").forEach(v -> malware.add(v.get("id").asString()));
         assertThat(malware).contains("MAL-TEST-2").doesNotContain("TEST-1");
         assertThat(get("/api/admin/vulnerabilities/advisories/UNKNOWN").size()).isZero();
+    }
+
+    private void serviceCall(String service, String mode, String event, String verdict, int minutesAgo) {
+        jdbcClient.sql("""
+                INSERT INTO external_validation_events (occurred_at, service_name, package_name, ecosystem, package_version, mode, event, verdict)
+                VALUES (now() - make_interval(mins => :ago), :service, 'pkg', 'npm', '1.0.0', :mode, :event, :verdict)
+                """)
+                .param("ago", minutesAgo).param("service", service).param("mode", mode).param("event", event).param("verdict", verdict)
+                .update();
+    }
+
+    private List<String> callCounts(String query) {
+        List<String> counts = new ArrayList<>();
+        get("/api/admin/external-validation/summary" + query).get("rows").forEach(r -> counts.add(r.get("service").asString()
+                + " " + r.get("mode").asString() + " " + r.get("result").asString() + " " + r.get("count").asLong()));
+        return counts;
+    }
+
+    @Test
+    void theExternalValidationSummaryCountsTheCallsOfTheWindowByResult() {
+        serviceCall("deep", "ASYNC", "TRIGGERED", null, 10);
+        serviceCall("deep", "ASYNC", "TRIGGERED", null, 9);
+        serviceCall("deep", "ASYNC", "TRIGGER_ERROR", null, 8);
+        serviceCall("deep", "ASYNC", "ACK_VERDICT", "BLOCKED", 7);
+        serviceCall("deep", "ASYNC", "CALLBACK", "ALLOWED", 6);
+        serviceCall("fast", "SYNC", "SYNC_RESULT", "ERROR", 5);
+        serviceCall("fast", "SYNC", "SYNC_RESULT", "ERROR", 3000);
+        serviceCall("fast", "SYNC", "SYNC_RESULT", "UNKNOWN", 5);
+        // Neither is a call nor an answer that was used.
+        serviceCall("deep", "ASYNC", "TIMEOUT", null, 4);
+        serviceCall("deep", "ASYNC", "CALLBACK_REJECTED", "BLOCKED", 3);
+
+        assertThat(callCounts("")).as("last 24 hours").containsExactly("deep ASYNC ALLOWED 1", "deep ASYNC BLOCKED 1",
+                "deep ASYNC TRIGGERED 2", "deep ASYNC TRIGGER_ERROR 1", "fast SYNC ERROR 1", "fast SYNC UNKNOWN_VERDICT 1");
+        assertThat(callCounts("?from=" + Instant.now().minus(5, ChronoUnit.DAYS))).contains("fast SYNC ERROR 2");
+        assertThat(callCounts("?to=" + Instant.now().minus(1, ChronoUnit.HOURS))).isEmpty();
     }
 
     @Test

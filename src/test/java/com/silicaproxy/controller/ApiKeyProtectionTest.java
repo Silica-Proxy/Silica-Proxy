@@ -157,7 +157,8 @@ class ApiKeyProtectionTest extends BaseIntegrationTest {
         "/api/admin/vulnerabilities/anomalies", "/api/admin/vulnerabilities/failed-advisories",
         "/api/admin/vulnerabilities/severity-mappings", "/api/admin/vulnerabilities/advisories/GHSA-x",
         "/api/admin/external-validation/status-counts", "/api/admin/external-validation/blocked-counts",
-        "/api/admin/external-validation/pending", "/api/admin/external-validation/entries?ecosystem=npm&packageName=lodash",
+        "/api/admin/external-validation/pending", "/api/admin/external-validation/summary",
+        "/api/admin/external-validation/entries?ecosystem=npm&packageName=lodash",
         "/api/admin/external-validation/verdicts"})
     void adminReadEndpointsAcceptTheReadAndAuditKeys(String path) {
         assertThat(get(path, null).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
