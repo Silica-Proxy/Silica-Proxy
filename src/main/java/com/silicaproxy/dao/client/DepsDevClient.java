@@ -125,8 +125,8 @@ public class DepsDevClient {
                 return new ApiCheckResult(false, 0, 200, responseTimeMs, null);
             }
             // GetVersion only gives the advisory keys, no severity : every advisory is reported with
-            // an unknown score, so silicaproxy.severity-threshold.unknown-severity-action decides
-            // (BLOCK by default, as before).
+            // an unknown score. SeverityPolicy looks it up in the local tables, then falls back on
+            // silicaproxy.severity-threshold.unknown-severity-action (BLOCK by default).
             List<AdvisoryFinding> findings = new ArrayList<>();
             if (response.get("advisoryKeys") instanceof List<?> advisoryKeys) {
                 for (Object advisoryKey : advisoryKeys) {

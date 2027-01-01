@@ -127,7 +127,7 @@ class ExternalValidationAsyncFailClosedTest extends BaseIntegrationTest {
         assertThat(blockReasonCount(Metrics.REASON_PENDING) - before).isEqualTo(1.0);
         assertThat(e.getResponseBodyAsString())
                 .contains("\"step\":\"EXTERNAL_VALIDATION_PENDING\"")
-                .contains("\"error\":\"ExternalValidationPending\"")
+                .contains("\"error\":\"ExternalValidationPending: External validation ")
                 .contains("test-scanner");
 
         Thread.sleep(500); // Fire-and-forget async task writes DB and calls WireMock after the response
@@ -200,7 +200,7 @@ class ExternalValidationAsyncFailClosedTest extends BaseIntegrationTest {
         assertTemporaryBlock(e);
         assertThat(e.getResponseBodyAsString())
                 .contains("\"step\":\"EXTERNAL_VALIDATION_UNAVAILABLE\"")
-                .contains("\"error\":\"ExternalValidationUnavailable\"")
+                .contains("\"error\":\"ExternalValidationUnavailable: External validation ")
                 .contains("test-scanner");
         assertThat(blockReasonCount(Metrics.REASON_UNAVAILABLE) - before).isEqualTo(1.0);
 

@@ -17,6 +17,7 @@
 
 package com.silicaproxy.service.decision;
 
+import com.silicaproxy.dao.vulnerability.VulnerabilityDao;
 import com.silicaproxy.model.dto.AdvisoryFinding;
 import com.silicaproxy.model.dto.ApiCheckResult;
 import com.silicaproxy.model.dto.SeverityThreshold;
@@ -27,11 +28,16 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Severity threshold of each ecosystem ({@code silicaproxy.severity-threshold}), and its
@@ -50,10 +56,13 @@ public class SeverityPolicy {
 
     private final SilicaProxyProperties properties;
     private final SeverityMappingsCache severityMappingsCache;
+    private final VulnerabilityDao vulnerabilityDao;
 
-    public SeverityPolicy(SilicaProxyProperties properties, SeverityMappingsCache severityMappingsCache) {
+    public SeverityPolicy(SilicaProxyProperties properties, SeverityMappingsCache severityMappingsCache,
+            VulnerabilityDao vulnerabilityDao) {
         this.properties = properties;
         this.severityMappingsCache = severityMappingsCache;
+        this.vulnerabilityDao = vulnerabilityDao;
     }
 
     public SeverityThreshold thresholdFor(String ecosystem) {
@@ -72,18 +81,23 @@ public class SeverityPolicy {
     /**
      * Applies {@code threshold} to the findings of a successful live API answer : advisories that
      * share an id (a PYSEC advisory and the GHSA advisory of the same flaw, linked by alias or by a
-     * common CVE id) are judged together, on the highest score known among them. A group blocks
-     * when it holds malware, when that score is over the threshold, or when none of them has a
-     * score and unknown severities block. Only the ids of blocking groups are kept. A result
-     * without findings (the client reported none) is returned unchanged.
+     * common CVE id) are judged together, on the highest score known among them. When none of them
+     * has a score, the highest one the local tables know for their ids is used : OSV leaves out the
+     * scored alias when it says the flaw is already fixed in that version, and deps.dev never gives
+     * a score. A group blocks when it holds malware, when its score is over the threshold, or when
+     * it has no score anywhere and unknown severities block. Only the ids of blocking groups are
+     * kept. A result without findings (the client reported none) is returned unchanged.
      */
-    public ApiCheckResult apply(ApiCheckResult result, SeverityThreshold threshold) {
+    public ApiCheckResult apply(ApiCheckResult result, SeverityThreshold threshold, String packageName,
+            String ecosystem) {
         if (result.isError() || result.findings().isEmpty()) {
             return result;
         }
+        List<List<AdvisoryFinding>> groups = groupByRelatedIds(result.findings());
+        Map<String, Double> localScores = localScoresOfUnscoredGroups(groups, packageName, ecosystem);
         List<String> blockingIds = new ArrayList<>();
-        for (List<AdvisoryFinding> group : groupByRelatedIds(result.findings())) {
-            if (groupBlocks(group, threshold)) {
+        for (List<AdvisoryFinding> group : groups) {
+            if (groupBlocks(group, threshold, localScores)) {
                 group.forEach(finding -> blockingIds.add(finding.id()));
             }
         }
@@ -91,18 +105,49 @@ public class SeverityPolicy {
                 result.responseTimeMs(), null, blockingIds, result.findings());
     }
 
-    private static boolean groupBlocks(List<AdvisoryFinding> group, SeverityThreshold threshold) {
-        Double maxScore = null;
-        for (AdvisoryFinding finding : group) {
-            if (finding.isMalware()) {
-                return true;
-            }
-            Double score = finding.cvssScore();
-            if (score != null && (maxScore == null || score > maxScore)) {
-                maxScore = score;
+    // One query for all the groups, and none when every group has a score or is malware.
+    private Map<String, Double> localScoresOfUnscoredGroups(List<List<AdvisoryFinding>> groups, String packageName,
+            String ecosystem) {
+        Set<String> ids = new HashSet<>();
+        for (List<AdvisoryFinding> group : groups) {
+            if (!holdsMalware(group) && maxLiveScore(group) == null) {
+                ids.addAll(allIds(group));
             }
         }
-        return threshold.blocks(maxScore);
+        return ids.isEmpty() ? Map.of() : vulnerabilityDao.findKnownScores(ecosystem, packageName, ids);
+    }
+
+    private static boolean groupBlocks(List<AdvisoryFinding> group, SeverityThreshold threshold,
+            Map<String, Double> localScores) {
+        if (holdsMalware(group)) {
+            return true;
+        }
+        Double score = maxLiveScore(group);
+        if (score == null) {
+            score = max(allIds(group).stream().map(localScores::get));
+        }
+        return threshold.blocks(score);
+    }
+
+    private static boolean holdsMalware(List<AdvisoryFinding> group) {
+        return group.stream().anyMatch(AdvisoryFinding::isMalware);
+    }
+
+    private static @Nullable Double maxLiveScore(List<AdvisoryFinding> group) {
+        return max(group.stream().map(AdvisoryFinding::cvssScore));
+    }
+
+    private static @Nullable Double max(Stream<@Nullable Double> scores) {
+        return scores.filter(Objects::nonNull).max(Comparator.naturalOrder()).orElse(null);
+    }
+
+    private static Set<String> allIds(List<AdvisoryFinding> group) {
+        Set<String> ids = new HashSet<>();
+        for (AdvisoryFinding finding : group) {
+            ids.add(finding.id());
+            ids.addAll(finding.relatedIds());
+        }
+        return ids;
     }
 
     // Union-find over the ids : two findings land in the same group as soon as one id (their own,

@@ -203,7 +203,7 @@ class ProxyControllerIntegrationTest extends BaseIntegrationTest {
             String body = e.getResponseBodyAsString();
             assertThat(e.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(body)
-                    .contains("\"error\":\"SecurityBlocked\"")
+                    .contains("\"error\":\"SecurityBlocked: NPM Package banned\"")
                     .contains("\"package\":\"lodash\"")
                     .contains("\"version\":\"4.17.21\"")
                     .contains("\"ecosystem\":\"npm\"")
@@ -302,7 +302,7 @@ class ProxyControllerIntegrationTest extends BaseIntegrationTest {
             String body = e.getResponseBodyAsString();
             assertThat(e.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(body)
-                    .contains("\"error\":\"SecurityBlocked\"")
+                    .contains("\"error\":\"SecurityBlocked: High CVSS Npm vulnerability\"")
                     .contains("\"step\":\"PUBLIC_VULN\"")
                     .contains("\"package\":\"strapi\"")
                     .contains("\"version\":\"3.0.0\"")
@@ -329,7 +329,7 @@ class ProxyControllerIntegrationTest extends BaseIntegrationTest {
             String body = e.getResponseBodyAsString();
             assertThat(e.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
             assertThat(body)
-                    .contains("\"error\":\"SecurityBlocked\"")
+                    .contains("\"error\":\"SecurityBlocked: Malicious Npm Package\"")
                     .contains("\"step\":\"PUBLIC_VULN_MALWARE\"")
                     .contains("\"package\":\"standardwebappwebweb\"")
                     .contains("\"version\":\"1.0.0\"")

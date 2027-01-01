@@ -181,7 +181,7 @@ class ExternalValidationSyncFailClosedTest extends BaseIntegrationTest {
         assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(e.getResponseBodyAsString())
                 .contains("\"step\":\"EXTERNAL_VALIDATION_PENDING\"")
-                .contains("\"error\":\"ExternalValidationPending\"");
+                .contains("\"error\":\"ExternalValidationPending: External validation ");
         wireMock.verify(0, postRequestedFor(urlEqualTo("/external-validate")));
     }
 
@@ -225,7 +225,7 @@ class ExternalValidationSyncFailClosedTest extends BaseIntegrationTest {
         assertThat(headers.getFirst(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
         assertThat(e.getResponseBodyAsString())
                 .contains("\"step\":\"EXTERNAL_VALIDATION_UNAVAILABLE\"")
-                .contains("\"error\":\"ExternalValidationUnavailable\"")
+                .contains("\"error\":\"ExternalValidationUnavailable: External validation ")
                 .contains("test-scanner");
     }
 }

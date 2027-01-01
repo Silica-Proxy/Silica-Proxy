@@ -6,7 +6,8 @@
 
 A blocked download returns an RFC 7807 JSON body. Your build tool may only print the status code;
 the body is also visible in the artifact repository's logs, or by downloading the artifact
-through SilicaProxy directly.
+through SilicaProxy directly. npm prints the `error` field, which holds the reason and the end date of a
+quarantine.
 
 ```json
 {
@@ -19,7 +20,7 @@ through SilicaProxy directly.
   "package": "shelljs",
   "version": "0.8.5",
   "ecosystem": "npm",
-  "error": "SecurityBlocked"
+  "error": "SecurityBlocked: Forbidden — use child_process directly"
 }
 ```
 

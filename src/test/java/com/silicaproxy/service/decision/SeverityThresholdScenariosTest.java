@@ -94,7 +94,7 @@ class SeverityThresholdScenariosTest extends BaseIntegrationTest {
                 """).param("ecosystem", ecosystem).param("cvss", cvss).update();
         Optional<DecisionResult> local = decisionDao.evaluateDecision("scenario-pkg", "1.0.0", ecosystem, threshold);
         ApiCheckResult live = severityPolicy.apply(ApiCheckResult.ofFindings(200, 1,
-                List.of(new AdvisoryFinding("GHSA-scenario", List.of(), cvss))), threshold);
+                List.of(new AdvisoryFinding("GHSA-scenario", List.of(), cvss))), threshold, "scenario-pkg", ecosystem);
 
         assertThat(local.map(DecisionResult::sourceType)).isEqualTo(
                 blocked ? Optional.of(DecisionSource.PUBLIC_VULN) : Optional.empty());

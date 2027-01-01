@@ -93,9 +93,11 @@ effective configuration require the AUDIT key.
   "package": "shelljs",
   "version": "0.8.5",
   "ecosystem": "npm",
-  "error": "SecurityBlocked"
+  "error": "SecurityBlocked: Forbidden — use child_process directly"
 }
 ```
+
+`error` starts with a code: `SecurityBlocked`, `QuarantineBlocked`, `UpstreamThrottled`, `ExternalValidationPending` or `ExternalValidationUnavailable`. For npm, whose client shows only this field, the code is followed by `: `, the reason and, for a quarantine, its end date (UTC). For the other ecosystems it is the code alone. Programs should read `step` rather than compare `error`.
 
 The `step` field indicates which pipeline stage made the blocking decision:
 

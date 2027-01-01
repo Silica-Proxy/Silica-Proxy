@@ -118,7 +118,8 @@ curl -x http://localhost:8080 --cacert silicaproxy-ca.crt \
 ```json
 {"type":"about:blank","title":"Forbidden","status":403,
  "detail":"The package contains a vulnerability reported by external API OSV (GHSA-xvch-5gv4-984h).",
- "instance":"","step":"OSV_LIVE","package":"minimist","version":"1.2.5","ecosystem":"npm","error":"SecurityBlocked"}
+ "instance":"","step":"OSV_LIVE","package":"minimist","version":"1.2.5","ecosystem":"npm",
+ "error":"SecurityBlocked: The package contains a vulnerability reported by external API OSV (GHSA-xvch-5gv4-984h)."}
 ```
 
 The `step` field names the check that blocked the package (see [API](docs/api.md)). The local vulnerability database is filled by a nightly synchronization (2:00); until then, unknown packages are checked against the OSV and deps.dev live APIs.
