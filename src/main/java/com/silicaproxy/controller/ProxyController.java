@@ -20,6 +20,7 @@ package com.silicaproxy.controller;
 import com.silicaproxy.dao.client.ProxyStreamClient;
 import com.silicaproxy.dao.client.UpstreamThrottle;
 import com.silicaproxy.model.dto.ClientIdentity;
+import com.silicaproxy.model.dto.DecisionFinding;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.model.dto.DecisionSource;
 import com.silicaproxy.model.dto.Verdict;
@@ -53,10 +54,14 @@ import org.springframework.web.bind.annotation.RestController;
 import io.micrometer.core.annotation.Timed;
 import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.Collections;
@@ -80,6 +85,7 @@ import java.util.Enumeration;
 public class ProxyController {
 
     private static final Logger LOG = LoggerFactory.getLogger(ProxyController.class);
+    private static final Pattern CONTROL_CHARACTERS = Pattern.compile("[\\p{Cntrl}\\x{80}-\\x{9F}]+");
     private static final String HTTP_SCHEME = "http://";
     private static final String HTTPS_SCHEME = "https://";
     private static final DecisionResult UNIDENTIFIED_TARBALL_VERDICT = DecisionResult.block(DecisionSource.UNIDENTIFIED_ARTIFACT,
@@ -508,15 +514,38 @@ public class ProxyController {
         body.put("package", packageName);
         body.put("version", version);
         body.put("ecosystem", ecosystem);
-        body.put("error", switch (decision.sourceType()) {
+        body.put("error", errorField(ecosystem, decision));
+
+        objectMapper.writeValue(response.getOutputStream(), body);
+        response.getOutputStream().flush();
+    }
+
+    private static String errorField(String ecosystem, DecisionResult decision) {
+        String errorCode = switch (decision.sourceType()) {
             case REGISTRY_QUARANTINE -> "QuarantineBlocked";
             case UPSTREAM_THROTTLED -> "UpstreamThrottled";
             case EXTERNAL_VALIDATION_PENDING -> "ExternalValidationPending";
             case EXTERNAL_VALIDATION_UNAVAILABLE -> "ExternalValidationUnavailable";
             default -> "SecurityBlocked";
-        });
+        };
+        return "npm".equals(ecosystem) ? npmErrorMessage(errorCode, decision) : errorCode;
+    }
 
-        objectMapper.writeValue(response.getOutputStream(), body);
-        response.getOutputStream().flush();
+    // The npm client shows nothing of the body but this field : it carries the reason and the end
+    // of the quarantine after the code. On one line, without control characters : a reason may
+    // quote the registry (deprecation message) and ends up in a terminal.
+    private static String npmErrorMessage(String errorCode, DecisionResult decision) {
+        StringBuilder message = new StringBuilder(errorCode);
+        String reason = decision.reason();
+        if (reason != null && !reason.isBlank()) {
+            message.append(": ").append(CONTROL_CHARACTERS.matcher(reason).replaceAll(" ").strip());
+        }
+        decision.findings().stream()
+                .map(DecisionFinding::blockedUntil)
+                .filter(Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .ifPresent(end -> message.append(" Quarantine ends on ")
+                        .append(end.truncatedTo(ChronoUnit.SECONDS)).append('.'));
+        return message.toString();
     }
 }

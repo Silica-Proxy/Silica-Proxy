@@ -384,7 +384,7 @@ public class SecurityService {
                 continue;
             }
             ApiCheckResult result = caches.severityPolicy().apply(
-                    source.check().check(packageName, version, ecosystem), threshold);
+                    source.check().check(packageName, version, ecosystem), threshold, packageName, ecosystem);
             logApiCall(source.source().name(), packageName, ecosystem, version, result);
             if (!result.isError()) {
                 return resolveFallbackVerdict(packageName, version, ecosystem, source.source(),

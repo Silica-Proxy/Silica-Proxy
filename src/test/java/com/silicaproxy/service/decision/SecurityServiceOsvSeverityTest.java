@@ -133,4 +133,67 @@ class SecurityServiceOsvSeverityTest extends BaseIntegrationTest {
         assertThat(decision.result()).isEqualTo(Verdict.BLOCK);
         assertThat(decision.reason()).contains("MAL-2025-1");
     }
+
+    private void insertLocalAdvisory(String id, String packageName, String relatedIdsJson, Double cvssScore,
+            Double inheritedScore) {
+        // No affected version : the local evaluation never matches it, as for an advisory whose fix
+        // is older than the requested version.
+        jdbcClient.sql("""
+                INSERT INTO public_vulnerabilities (id, source, package_name, ecosystem, affected_versions,
+                                                    cvss_score, inherited_cvss_score, related_ids)
+                VALUES (:id, 'OSV', :packageName, 'npm', '[]'::jsonb, :score, :inherited, :related::jsonb)
+                """)
+                .param("id", id)
+                .param("packageName", packageName)
+                .param("score", cvssScore)
+                .param("inherited", inheritedScore)
+                .param("related", relatedIdsJson)
+                .update();
+    }
+
+    private static final String UNSCORED_ANSWER = """
+            {"vulns": [{"id": "PYSEC-x", "aliases": ["CVE-x", "GHSA-x"]}]}
+            """;
+
+    // pygments 2.15.0 : OSV only reports the unscored PYSEC-2023-117, the moderate GHSA advisory of
+    // the same flaw says it is already fixed in that version.
+    @Test
+    void unscoredAdvisoryShouldTakeTheInheritedScoreOfItsLocalRow() {
+        insertLocalAdvisory("PYSEC-x", "osv-local-inherited", "[\"CVE-x\", \"GHSA-x\"]", null, 4.0);
+
+        assertThat(decideWithOsvAnswer("osv-local-inherited", UNSCORED_ANSWER).result()).isEqualTo(Verdict.ALLOW);
+    }
+
+    @Test
+    void unscoredAdvisoryShouldTakeTheScoreOfItsLocalAlias() {
+        insertLocalAdvisory("GHSA-x", "osv-local-alias", "[]", 4.0, null);
+
+        assertThat(decideWithOsvAnswer("osv-local-alias", UNSCORED_ANSWER).result()).isEqualTo(Verdict.ALLOW);
+    }
+
+    @Test
+    void unscoredAdvisoryShouldTakeTheScoreOfALocalAdvisorySharingItsCve() {
+        insertLocalAdvisory("GHSA-other", "osv-local-cve", "[\"CVE-x\"]", 4.0, null);
+
+        assertThat(decideWithOsvAnswer("osv-local-cve", UNSCORED_ANSWER).result()).isEqualTo(Verdict.ALLOW);
+    }
+
+    @Test
+    void highestLocalScoreOverTheThresholdShouldBlock() {
+        insertLocalAdvisory("PYSEC-x", "osv-local-critical", "[]", null, 4.0);
+        insertLocalAdvisory("GHSA-x", "osv-local-critical", "[]", 9.8, null);
+
+        assertThat(decideWithOsvAnswer("osv-local-critical", UNSCORED_ANSWER).result()).isEqualTo(Verdict.BLOCK);
+    }
+
+    @Test
+    void localScoresThatDoNotApplyShouldLeaveTheAdvisoryUnknown() {
+        insertLocalAdvisory("PYSEC-x", "osv-local-unknown", "[]", null, null);
+        // Same CVE, other package
+        insertLocalAdvisory("GHSA-other", "another-pkg", "[\"CVE-x\"]", 4.0, null);
+        // Malware has no severity
+        insertLocalAdvisory("MAL-1", "osv-local-unknown", "[\"CVE-x\"]", 4.0, null);
+
+        assertThat(decideWithOsvAnswer("osv-local-unknown", UNSCORED_ANSWER).result()).isEqualTo(Verdict.BLOCK);
+    }
 }

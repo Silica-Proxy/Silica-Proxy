@@ -26,6 +26,8 @@ import com.silicaproxy.config.Metrics;
 
 import com.silicaproxy.dao.client.ProxyStreamClient;
 import com.silicaproxy.model.dto.ClientIdentity;
+import com.silicaproxy.model.dto.DecisionFinding;
+import com.silicaproxy.model.dto.FindingType;
 import com.silicaproxy.model.dto.DecisionResult;
 import com.silicaproxy.service.audit.AuditLogService;
 import com.silicaproxy.service.decision.SecurityService;
@@ -54,6 +56,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.time.Instant;
+import java.util.List;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -339,7 +343,7 @@ class ProxyControllerTest {
 
         mockMvc.perform(get("http://registry.npmjs.org/shelljs/-/shelljs-0.8.5.tgz"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("SecurityBlocked"))
+                .andExpect(jsonPath("$.error").value("SecurityBlocked: Banned by security team"))
                 .andExpect(jsonPath("$.step").value("COMPANY_POLICY"))
                 .andExpect(jsonPath("$.detail").value("Banned by security team"));
 
@@ -355,10 +359,36 @@ class ProxyControllerTest {
 
         mockMvc.perform(get("http://registry.npmjs.org/new-pkg/-/new-pkg-0.0.1.tgz"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("QuarantineBlocked"))
+                .andExpect(jsonPath("$.error").value("QuarantineBlocked: Published less than 7 days ago"))
                 .andExpect(jsonPath("$.step").value("REGISTRY_QUARANTINE"))
                 .andExpect(jsonPath("$.type").value("about:blank"))
                 .andExpect(jsonPath("$.title").value("Forbidden"));
+    }
+
+    @Test
+    void shouldGiveTheEndOfTheQuarantineInTheNpmError() throws Exception {
+        String reason = "Published 2 days ago (required threshold: 7 days).";
+        DecisionResult quarantined = DecisionResult.block(DecisionSource.REGISTRY_QUARANTINE, reason,
+                List.of(new DecisionFinding(FindingType.QUARANTINE, "registry", null, reason, null,
+                        Instant.parse("2027-01-06T10:15:30.123Z"))));
+        when(securityService.getDecision(eq("new-pkg"), eq("0.0.1"), eq("npm"), anyString())).thenReturn(quarantined);
+        evaluate("new-pkg", "0.0.1", "npm");
+
+        mockMvc.perform(get("http://registry.npmjs.org/new-pkg/-/new-pkg-0.0.1.tgz"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(
+                        "QuarantineBlocked: " + reason + " Quarantine ends on 2027-01-06T10:15:30Z."))
+                .andExpect(jsonPath("$.detail").value(reason));
+    }
+
+    @Test
+    void shouldKeepControlCharactersOutOfTheNpmError() throws Exception {
+        DecisionResult deprecated = DecisionResult.block(DecisionSource.REGISTRY_DEPRECATION, "Deprecated:\n\u001B[31muse other\n");
+        when(securityService.getDecision(eq("old-pkg"), eq("1.0.0"), eq("npm"), anyString())).thenReturn(deprecated);
+        evaluate("old-pkg", "1.0.0", "npm");
+
+        mockMvc.perform(get("http://registry.npmjs.org/old-pkg/-/old-pkg-1.0.0.tgz"))
+                .andExpect(jsonPath("$.error").value("SecurityBlocked: Deprecated: [31muse other"));
     }
 
     @Test
@@ -371,7 +401,7 @@ class ProxyControllerTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string(HttpHeaders.RETRY_AFTER, "30"))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
-                .andExpect(jsonPath("$.error").value("UpstreamThrottled"))
+                .andExpect(jsonPath("$.error").value("UpstreamThrottled: Registry is rate-limiting the proxy"))
                 .andExpect(jsonPath("$.step").value("UPSTREAM_THROTTLED"))
                 .andExpect(jsonPath("$.status").value(429))
                 .andExpect(jsonPath("$.title").value("Too Many Requests"));
@@ -398,7 +428,7 @@ class ProxyControllerTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string(HttpHeaders.RETRY_AFTER, "30"))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
-                .andExpect(jsonPath("$.error").value(errorCode))
+                .andExpect(jsonPath("$.error").value(errorCode + ": External validation in progress (scanner); retry later."))
                 .andExpect(jsonPath("$.step").value(sourceType.name()))
                 .andExpect(jsonPath("$.status").value(429))
                 .andExpect(jsonPath("$.detail").value("External validation in progress (scanner); retry later."));
@@ -419,7 +449,7 @@ class ProxyControllerTest {
 
         mockMvc.perform(get("http://registry.npmjs.org/some-pkg/-/some-pkg-1.0.0.tgz"))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.error").value("SecurityBlocked"))
+                .andExpect(jsonPath("$.error").value("SecurityBlocked: Blocked for test reasons"))
                 .andExpect(jsonPath("$.step").value(sourceType.name()));
 
         verifyNoInteractions(proxyStreamClient);

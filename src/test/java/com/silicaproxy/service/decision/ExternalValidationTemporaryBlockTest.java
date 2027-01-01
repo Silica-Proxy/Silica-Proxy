@@ -144,7 +144,7 @@ class ExternalValidationTemporaryBlockTest extends BaseIntegrationTest {
         assertTemporaryBlock(e);
         assertThat(e.getResponseBodyAsString())
                 .contains("\"step\":\"EXTERNAL_VALIDATION_PENDING\"")
-                .contains("\"error\":\"ExternalValidationPending\"")
+                .contains("\"error\":\"ExternalValidationPending: External validation ")
                 .contains("External validation in progress (scanner-async); retry later.")
                 .doesNotContain("scanner-info");
     }
