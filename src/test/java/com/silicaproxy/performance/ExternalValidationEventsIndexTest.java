@@ -17,6 +17,7 @@
 package com.silicaproxy.performance;
 
 import com.silicaproxy.BaseIntegrationTest;
+import com.silicaproxy.dao.audit.PartitionMaintenanceDao;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,11 @@ import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -39,11 +45,13 @@ class ExternalValidationEventsIndexTest extends BaseIntegrationTest {
 
     private final JdbcClient jdbcClient;
     private final JdbcTemplate jdbcTemplate;
+    private final PartitionMaintenanceDao partitions;
 
     @Autowired
-    ExternalValidationEventsIndexTest(JdbcClient jdbcClient, JdbcTemplate jdbcTemplate) {
+    ExternalValidationEventsIndexTest(JdbcClient jdbcClient, JdbcTemplate jdbcTemplate, PartitionMaintenanceDao partitions) {
         this.jdbcClient = jdbcClient;
         this.jdbcTemplate = jdbcTemplate;
+        this.partitions = partitions;
     }
 
     @BeforeAll
@@ -62,6 +70,9 @@ class ExternalValidationEventsIndexTest extends BaseIntegrationTest {
                 SELECT now() - make_interval(mins => g), ?, 'UNKNOWN', 'CALLBACK_REJECTED', 'BLOCKED', 'Unknown callback token'
                 FROM generate_series(1, 50) AS g
                 """, SEED_SERVICE);
+        // The audit rows go back 50,000 s : on the first day of a month, they start in the previous one.
+        Instant oldest = Instant.now().minus(Duration.ofSeconds(50_000));
+        partitions.ensureMonthlyPartitionExists("proxy_audit_logs", YearMonth.from(oldest.atZone(ZoneOffset.UTC)));
         jdbcTemplate.update("""
                 INSERT INTO proxy_audit_logs (timestamp, package_name, package_version, ecosystem, decision_source, verdict,
                                               execution_time_ms, full_url)

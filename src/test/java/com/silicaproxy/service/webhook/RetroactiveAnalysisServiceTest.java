@@ -17,7 +17,6 @@
 package com.silicaproxy.service.webhook;
 
 import com.silicaproxy.config.Metrics;
-import com.silicaproxy.dao.audit.PartitionMaintenanceDao;
 import com.silicaproxy.dao.sync.SyncStatusDao;
 import com.silicaproxy.dao.webhook.WebhookAnalysisDao;
 import com.silicaproxy.model.dto.BlockingAdvisory;
@@ -38,8 +37,6 @@ import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.YearMonth;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -63,9 +60,6 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
 
     @Autowired
     private SeverityPolicy severityPolicy;
-
-    @Autowired
-    private PartitionMaintenanceDao partitions;
 
     @Autowired
     private AlreadyDownloadedReporter reporter;
@@ -350,9 +344,6 @@ class RetroactiveAnalysisServiceTest extends WebhookIntegrationTestSupport {
         baseline();
         Instant tooOld = Instant.now().minus(Duration.ofDays(91));
         Instant oldest = Instant.now().minus(Duration.ofDays(89)).truncatedTo(ChronoUnit.MILLIS);
-        for (Instant at : List.of(tooOld, oldest)) {
-            partitions.ensureMonthlyPartitionExists("proxy_audit_logs", YearMonth.from(at.atZone(ZoneOffset.UTC)));
-        }
         audited("before", "ALLOW", "https://r/before.tgz", tooOld);
         audited("both", "ALLOW", "https://r/old-url.tgz", tooOld);
         audited("both", "ALLOW", "https://r/both.tgz", oldest);

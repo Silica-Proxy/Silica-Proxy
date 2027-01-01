@@ -17,6 +17,7 @@
 package com.silicaproxy.service.webhook;
 
 import com.silicaproxy.BaseIntegrationTest;
+import com.silicaproxy.dao.audit.PartitionMaintenanceDao;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -28,6 +29,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.util.List;
 
 /** Two APIs : "all" gets every event, "quiet" only DANGER_ALREADY_DOWNLOADED. */
@@ -38,6 +41,9 @@ abstract class WebhookIntegrationTestSupport extends BaseIntegrationTest {
 
     @Autowired
     protected ObjectMapper objectMapper;
+
+    @Autowired
+    private PartitionMaintenanceDao partitions;
 
     // Nothing runs in the background : each test calls the services itself.
     @MockitoBean
@@ -84,6 +90,8 @@ abstract class WebhookIntegrationTestSupport extends BaseIntegrationTest {
     }
 
     protected void audited(String name, String verdict, String url, Instant at) {
+        // The application only creates the partitions of the current month and the next ones.
+        partitions.ensureMonthlyPartitionExists("proxy_audit_logs", YearMonth.from(at.atZone(ZoneOffset.UTC)));
         jdbcClient.sql("""
                 INSERT INTO proxy_audit_logs (timestamp, package_name, package_version, ecosystem, decision_source, verdict,
                                               execution_time_ms, full_url)
