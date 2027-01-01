@@ -23,7 +23,7 @@ All six sources (3 OSV ZIPs + 3 Git repositories) are synchronized **in parallel
 
 Within a single OSV ZIP, one malformed advisory (unexpected JSON shape) does not abort the whole ~500k-entry run either: it's logged, counted in `sync_run_history.items_failed`, and skipped — the rest of the archive is still ingested, matching the per-advisory resilience of the hourly incremental sync below.
 
-SemVer version ranges from the advisories are flattened into a concrete list of affected versions at ingestion time, enabling a fast JSONB containment check (`@>`) at query time.
+The versions an advisory enumerates are stored as a list, checked at query time with a fast JSONB containment test (`@>`). Most npm advisories, and some Maven ones, only give version ranges: these are stored as they are and evaluated at decision time, in SemVer order for npm (`SEMVER` ranges from OSV, `ECOSYSTEM` ranges from GitHub) and in Maven order for Maven.
 
 ### 2.1 Incremental OSV updates — hourly sync (between nightly batches)
 
