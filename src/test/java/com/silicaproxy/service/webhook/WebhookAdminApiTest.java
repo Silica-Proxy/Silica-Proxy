@@ -43,6 +43,7 @@ class WebhookAdminApiTest extends WebhookIntegrationTestSupport {
     private static final String AUDIT = "test-audit-key";
     private static final String ACTION = "test-action-key";
     private static final String DELIVERIES = "/api/admin/webhooks/deliveries";
+    private static final String SUMMARY = "/api/admin/webhooks/summary";
     private static final String DANGEROUS = "/api/admin/downloads/dangerous";
     private static final String RETRY = "/api/webhooks/deliveries/retry";
 
@@ -121,7 +122,7 @@ class WebhookAdminApiTest extends WebhookIntegrationTestSupport {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {DELIVERIES, DELIVERIES + "/1", DANGEROUS})
+    @ValueSource(strings = {DELIVERIES, DELIVERIES + "/1", SUMMARY, DANGEROUS})
     void theReadsNeedTheAuditKey(String path) {
         assertThat(status(HttpMethod.GET, path, "test-read-key")).isEqualTo(401);
         assertThat(status(HttpMethod.GET, path, ACTION)).isEqualTo(401);
@@ -180,6 +181,25 @@ class WebhookAdminApiTest extends WebhookIntegrationTestSupport {
     }
 
     @Test
+    void theSummaryCountsTheReceivedAndGivenUpEventsOfTheWindow() {
+        delivery("all", "DANGER_BLOCKED", "SENT", 3000);
+        delivery("all", "DANGER_BLOCKED", "SENT", 30);
+        delivery("all", "RULE_BLOCKED", "SENT", 20);
+        delivery("all", "RULE_BLOCKED", "FAILED", 10);
+        delivery("removed", "DANGER_BLOCKED", "FAILED", 5);
+        delivery("quiet", "DANGER_ALREADY_DOWNLOADED", "PENDING", 5);
+
+        assertThat(counts(get(SUMMARY))).as("last 24 hours").containsExactly("all 2 1", "removed 0 1");
+        assertThat(counts(get(SUMMARY + "?from=" + Instant.now().minus(5, ChronoUnit.DAYS)))).containsExactly("all 3 1", "removed 0 1");
+        assertThat(counts(get(SUMMARY + "?to=" + Instant.now().minus(1, ChronoUnit.HOURS)))).isEmpty();
+    }
+
+    private List<String> counts(JsonNode summary) {
+        return summary.get("rows").valueStream()
+                .map(row -> row.get("endpoint").asString() + " " + row.get("sent").asLong() + " " + row.get("failed").asLong()).toList();
+    }
+
+    @Test
     void theDetailGivesThePayloadAsSent() {
         long id = delivery("all", "DANGER_BLOCKED", "SENT", 1);
 
@@ -194,7 +214,8 @@ class WebhookAdminApiTest extends WebhookIntegrationTestSupport {
 
     @ParameterizedTest
     @ValueSource(strings = {DELIVERIES + "?status=LOST", DELIVERIES + "?eventType=OTHER", DELIVERIES + "?before=abc",
-            DELIVERIES + "?limit=5000", DELIVERIES + "?from=2020-01-01T00:00:00Z", DANGEROUS + "?ecosystem=cargo",
+            DELIVERIES + "?limit=5000", DELIVERIES + "?from=2020-01-01T00:00:00Z", SUMMARY + "?from=2020-01-01T00:00:00Z",
+            SUMMARY + "?to=yesterday", DANGEROUS + "?ecosystem=cargo",
             DANGEROUS + "?limit=0", DANGEROUS + "?from=2020-01-01T00:00:00Z"})
     void invalidParametersAreRejected(String path) {
         assertThat(status(HttpMethod.GET, path, AUDIT)).isEqualTo(400);

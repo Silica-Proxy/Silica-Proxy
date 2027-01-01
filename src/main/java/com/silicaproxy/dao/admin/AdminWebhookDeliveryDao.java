@@ -78,6 +78,26 @@ public class AdminWebhookDeliveryDao {
         return where.bind(jdbc.sql(sql)).param("limit", limit).query(AdminWebhookDeliveryDao::mapRow).list();
     }
 
+    /** Events of an API received ({@code sent}) or given up ({@code failed}), pending ones excluded. */
+    public record DeliveryCounts(String endpoint, long sent, long failed) {
+    }
+
+    /** Counts by API of the events created in the window ; an API without any is absent. */
+    public List<DeliveryCounts> countByEndpoint(Instant from, Instant to) {
+        return jdbc.sql("""
+                SELECT endpoint, count(*) FILTER (WHERE status = 'SENT') AS sent,
+                       count(*) FILTER (WHERE status = 'FAILED') AS failed
+                FROM webhook_deliveries
+                WHERE created_at >= :from AND created_at < :to AND status IN ('SENT', 'FAILED')
+                GROUP BY endpoint
+                ORDER BY endpoint
+                """)
+                .param("from", Timestamp.from(from))
+                .param("to", Timestamp.from(to))
+                .query((rs, rowNum) -> new DeliveryCounts(rs.getString("endpoint"), rs.getLong("sent"), rs.getLong("failed")))
+                .list();
+    }
+
     public Optional<DeliveryDetail> find(long id) {
         return jdbc.sql("SELECT " + COLUMNS + ", payload FROM webhook_deliveries WHERE id = :id")
                 .param("id", id)

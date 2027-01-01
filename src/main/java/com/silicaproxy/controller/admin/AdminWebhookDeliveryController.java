@@ -20,6 +20,7 @@ import com.silicaproxy.config.ApiKeyScope;
 import com.silicaproxy.config.RequiresApiKey;
 import com.silicaproxy.dao.admin.AdminAuditDao.Cursor;
 import com.silicaproxy.dao.admin.AdminWebhookDeliveryDao;
+import com.silicaproxy.dao.admin.AdminWebhookDeliveryDao.DeliveryCounts;
 import com.silicaproxy.dao.admin.AdminWebhookDeliveryDao.DeliveryDetail;
 import com.silicaproxy.dao.admin.AdminWebhookDeliveryDao.DeliveryFilter;
 import com.silicaproxy.dao.admin.AdminWebhookDeliveryDao.DeliveryRow;
@@ -34,12 +35,13 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 
 /** Journal of the webhook events, kept 30 days. The payloads hold the requested URLs : AUDIT key. */
 @RestController
-@RequestMapping("/api/admin/webhooks/deliveries")
+@RequestMapping("/api/admin/webhooks")
 @NullMarked
 public class AdminWebhookDeliveryController {
 
@@ -62,7 +64,7 @@ public class AdminWebhookDeliveryController {
 
     /** Events created in the window, newest first ; {@code before} takes the previous page's {@code nextCursor}. */
     @RequiresApiKey(ApiKeyScope.AUDIT)
-    @GetMapping
+    @GetMapping("/deliveries")
     public DeliveryPage deliveries(@RequestParam(required = false) @Nullable String from,
                                    @RequestParam(required = false) @Nullable String to,
                                    @RequestParam(required = false) @Nullable String endpoint,
@@ -86,9 +88,25 @@ public class AdminWebhookDeliveryController {
         return new DeliveryPage(rows.subList(0, size), new Cursor(last.createdAt(), last.id()).format());
     }
 
+    /** Counts by API over the window, the same whatever the instance that answers. */
+    public record DeliverySummary(Instant from, Instant to, List<DeliveryCounts> rows) {
+        public DeliverySummary {
+            rows = List.copyOf(rows);
+        }
+    }
+
+    /** Events received and given up by each API, among those created in the window. */
+    @RequiresApiKey(ApiKeyScope.AUDIT)
+    @GetMapping("/summary")
+    public DeliverySummary summary(@RequestParam(required = false) @Nullable String from,
+                                   @RequestParam(required = false) @Nullable String to) {
+        AdminParams.Window window = AdminParams.window(from, to);
+        return new DeliverySummary(window.from(), window.to(), dao.countByEndpoint(window.from(), window.to()));
+    }
+
     /** One event with its payload, too heavy (up to 1 MB) for the list. */
     @RequiresApiKey(ApiKeyScope.AUDIT)
-    @GetMapping("/{id}")
+    @GetMapping("/deliveries/{id}")
     public DeliveryDetail delivery(@PathVariable long id) {
         return dao.find(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Webhook delivery not found"));
     }
