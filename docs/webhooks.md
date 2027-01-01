@@ -149,7 +149,8 @@ A build that fails retries often. The same block (API, event, package, version) 
 An event given up is logged as `ERROR` and counted in `silicaproxy.webhook.deliveries{result="FAILED"}`: put an
 alert on it. An advisory is reported only once, so a lost `DANGER_ALREADY_DOWNLOADED` does not come back by
 itself. `GET /api/admin/webhooks/deliveries?status=FAILED` ([API](api.md)) lists the events given up, with their last
-error (the last 24 hours unless `from` is set). Once the API is fixed, send them again (they are kept 30 days):
+error, and `GET /api/admin/webhooks/summary` counts them by API, over all the instances (both: the last 24 hours
+unless `from` is set). Once the API is fixed, send them again (they are kept 30 days):
 
 ```bash
 # Every event given up for the API "purge" ; add &id=... for a single one (ACTION key)
