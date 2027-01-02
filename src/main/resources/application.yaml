@@ -386,7 +386,8 @@ silicaproxy:
   # 9. Timeouts for outgoing HTTP clients (registries, external security APIs)
   http-client:
     connect-timeout-seconds: 5
-    # More generous for registries: potentially large binary downloads
+    # More generous for registries. For a file relayed to the client, limits the wait for the response
+    # then each period without data, not the whole download
     registries-read-timeout-seconds: 60
     # Stricter for security APIs: short JSON responses, expected almost instant
     security-apis-read-timeout-seconds: 10

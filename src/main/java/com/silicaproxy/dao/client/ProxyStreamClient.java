@@ -57,11 +57,11 @@ public class ProxyStreamClient {
     private final UpstreamThrottle upstreamThrottle;
 
     public ProxyStreamClient(
-            @Qualifier("registriesRequestFactory") ClientHttpRequestFactory registriesRequestFactory,
+            @Qualifier("registriesStreamRequestFactory") ClientHttpRequestFactory registriesStreamRequestFactory,
             com.silicaproxy.config.SsrfValidator ssrfValidator,
             UpstreamThrottle upstreamThrottle) {
         this.ssrfValidator = ssrfValidator;
-        this.requestFactory = registriesRequestFactory;
+        this.requestFactory = registriesStreamRequestFactory;
         this.upstreamThrottle = upstreamThrottle;
     }
 

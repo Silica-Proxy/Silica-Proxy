@@ -22,12 +22,14 @@ import org.jspecify.annotations.NullMarked;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.InterceptingClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.List;
 
 @Configuration
 @NullMarked
@@ -43,6 +45,13 @@ public class OutboundHttpClientConfig {
     public ClientHttpRequestFactory registriesRequestFactory() {
         Duration readTimeout = Duration.ofSeconds(properties.httpClient().registriesReadTimeoutSeconds());
         return buildRequestFactory(properties.corporateProxy().scope().registries(), readTimeout);
+    }
+
+    // Files relayed to the client : a large one may take longer than the read timeout to arrive.
+    @Bean
+    public ClientHttpRequestFactory registriesStreamRequestFactory() {
+        Duration readTimeout = Duration.ofSeconds(properties.httpClient().registriesReadTimeoutSeconds());
+        return streamingRequestFactory(buildHttpClient(properties.corporateProxy().scope().registries()), readTimeout);
     }
 
     @Bean
@@ -63,6 +72,14 @@ public class OutboundHttpClientConfig {
     @Bean
     public HttpClient webhookHttpClient() {
         return buildHttpClient(properties.corporateProxy().scope().webhooks());
+    }
+
+    // The timeout limits the wait for the response, then each silence of the body : the read timeout
+    // of JdkClientHttpRequestFactory, which limits the whole exchange, is left unset.
+    static ClientHttpRequestFactory streamingRequestFactory(HttpClient httpClient, Duration timeout) {
+        return new InterceptingClientHttpRequestFactory(
+                new JdkClientHttpRequestFactory(new ResponseTimeoutHttpClient(httpClient, timeout)),
+                List.of((request, body, execution) -> new IdleTimeoutResponse(execution.execute(request, body), timeout)));
     }
 
     private ClientHttpRequestFactory buildRequestFactory(boolean scopeEnabled, Duration readTimeout) {
