@@ -20,7 +20,10 @@ package com.silicaproxy.service.interception;
 import com.silicaproxy.BaseIntegrationTest;
 import com.silicaproxy.dao.client.ProxyStreamClient;
 import com.silicaproxy.model.dto.ClientIdentity;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -38,6 +41,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
@@ -276,6 +280,114 @@ class LoomProxyServerTest extends BaseIntegrationTest {
     void shouldParseConnectHostForRegularHostAndPort() {
         assertThat(LoomProxyServer.parseConnectHost("example.com:443")).isEqualTo("example.com");
         assertThat(LoomProxyServer.parseConnectHost("127.0.0.1:443")).isEqualTo("127.0.0.1");
+    }
+
+    // The client sends nothing while it downloads : a body received slowly but continuously must not be cut.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldNotCutADownloadLongerThanTheIdleTimeout(boolean tunnel) throws Exception {
+        int wiremockPort = wireMock.port();
+        String path = "127.0.0.1:" + wiremockPort + "/slow-download-" + tunnel;
+        int chunks = 15;
+        int chunkSize = 20_000;
+        doAnswer(invocation -> new ProxyStreamClient.StreamResponse(HttpStatus.OK, new HttpHeaders(), new InputStream() {
+            private int sent;
+
+            @Override
+            public int read() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public int read(byte[] buffer, int offset, int length) throws IOException {
+                if (sent == chunks * chunkSize) {
+                    return -1;
+                }
+                if (sent % chunkSize == 0) {
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException e) {
+                        throw new IOException(e);
+                    }
+                }
+                int size = Math.min(length, chunkSize - sent % chunkSize);
+                Arrays.fill(buffer, offset, offset + size, (byte) 'x');
+                sent += size;
+                return size;
+            }
+        })).when(proxyStreamClient).streamContent(eq((tunnel ? "https://" : "http://") + path), any(HttpHeaders.class));
+
+        try (Socket socket = new Socket("127.0.0.1", loomProxyServer.getProxyPort())) {
+            Socket client = tunnel ? openMitmTunnel(socket, "") : socket;
+            client.setSoTimeout(10_000);
+            client.getOutputStream().write(("GET http://" + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + wiremockPort
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            client.getOutputStream().flush();
+            String response = new String(client.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            long received = response.substring(response.indexOf("\r\n\r\n")).chars().filter(c -> c == 'x').count();
+            assertThat(received).isEqualTo((long) chunks * chunkSize);
+        }
+    }
+
+    // Same with the real upstream client : the download also outlasts the registry read timeout (2 s).
+    @Test
+    void shouldNotCutADownloadLongerThanTheRegistryReadTimeout() throws Exception {
+        byte[] chunk = "x".repeat(20_000).getBytes(StandardCharsets.UTF_8);
+        int chunks = 15;
+        HttpServer registry = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        registry.createContext("/slow-registry-download", exchange -> {
+            exchange.sendResponseHeaders(200, (long) chunks * chunk.length);
+            try (exchange) {
+                for (int i = 0; i < chunks; i++) {
+                    exchange.getResponseBody().write(chunk);
+                    exchange.getResponseBody().flush();
+                    Thread.sleep(250);
+                }
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            }
+        });
+        registry.start();
+
+        try (Socket socket = new Socket("127.0.0.1", loomProxyServer.getProxyPort())) {
+            socket.setSoTimeout(10_000);
+            String host = "127.0.0.1:" + registry.getAddress().getPort();
+            socket.getOutputStream().write(("GET http://" + host + "/slow-registry-download HTTP/1.1\r\nHost: " + host
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertThat(response).startsWith("HTTP/1.1 200");
+            assertThat(response.substring(response.indexOf("\r\n\r\n")).chars().filter(c -> c == 'x').count())
+                    .isEqualTo((long) chunks * chunk.length);
+        } finally {
+            registry.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldCloseARelaySilentInBothDirections(boolean tunnel) throws Exception {
+        String host = "127.0.0.1:" + wireMock.port();
+        String path = host + "/idle-relay-" + tunnel;
+        upstreamServes((tunnel ? "https://" : "http://") + path, "END-OF-BODY");
+
+        try (Socket socket = new Socket("127.0.0.1", loomProxyServer.getProxyPort())) {
+            Socket client = tunnel ? openMitmTunnel(socket, "") : socket;
+            client.setSoTimeout(10_000);
+            // Keep-alive : neither side closes the connection after the response.
+            client.getOutputStream().write(("GET http://" + path + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            client.getOutputStream().flush();
+            assertThat(readUntil(client.getInputStream(), "END-OF-BODY")).endsWith("END-OF-BODY");
+
+            long start = System.nanoTime();
+            byte[] buffer = new byte[64];
+            while (client.getInputStream().read(buffer) != -1) {
+                // End of the chunked encoding, then silence until the proxy closes.
+            }
+            // Idle timeout of 1 s, closed at most twice this delay after the last byte (+ margin).
+            assertThat((System.nanoTime() - start) / 1_000_000).isBetween(800L, 2_500L);
+        }
     }
 
     @Test

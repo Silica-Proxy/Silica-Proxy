@@ -42,11 +42,13 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Raw TCP server based on Loom virtual threads, listening on the external public port
@@ -84,9 +86,9 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
     private final int headerReadTimeoutMs;
     // Applies during the binary relay (copyStream). This is an IDLE timeout (Socket.setSoTimeout
     // only fires when read() gets zero bytes for this long) -- not a cap on total transfer time.
-    // A large file downloaded slowly but continuously never trips it, since every byte received
-    // resets the clock for the next read(); only a connection that goes completely silent for
-    // the full duration (a truly stuck/abandoned tunnel) gets closed.
+    // A large file downloaded slowly but continuously never trips it : a direction that stays
+    // silent is kept as long as the other one is active, only a connection silent in both
+    // directions for the full duration (a truly stuck/abandoned tunnel) gets closed.
     private final int relayIdleTimeoutMs;
     // Client address / CONNECT username of each relay, for the audit log (ClientIdentityResolver).
     private final ProxyConnectionRegistry connectionRegistry;
@@ -331,8 +333,10 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
     // response, while the target (remote registry) closes its own right after responding 
     // (ex: `Connection: close` header).
     private void relayBidirectionally(InputStream in1, OutputStream out1, InputStream in2, OutputStream out2) {
-        CompletableFuture<Void> direction1 = CompletableFuture.runAsync(() -> copyStream(in1, out1), executor);
-        CompletableFuture<Void> direction2 = CompletableFuture.runAsync(() -> copyStream(in2, out2), executor);
+        // Shared by both directions : during a download the client sends nothing, which is not an idle relay.
+        AtomicLong lastActivity = new AtomicLong(System.nanoTime());
+        CompletableFuture<Void> direction1 = CompletableFuture.runAsync(() -> copyStream(in1, out1, lastActivity), executor);
+        CompletableFuture<Void> direction2 = CompletableFuture.runAsync(() -> copyStream(in2, out2, lastActivity), executor);
 
         CompletableFuture.anyOf(direction1, direction2).join();
 
@@ -350,13 +354,26 @@ public class LoomProxyServer implements ApplicationListener<WebServerInitialized
         }
     }
 
-    private void copyStream(InputStream in, OutputStream out) {
+    private void copyStream(InputStream in, OutputStream out, AtomicLong lastActivity) {
         byte[] buffer = new byte[16384];
-        int read;
         try {
-            while ((read = in.read(buffer)) != -1) {
+            while (true) {
+                int read;
+                try {
+                    read = in.read(buffer);
+                } catch (SocketTimeoutException e) {
+                    if (System.nanoTime() - lastActivity.get() < TimeUnit.MILLISECONDS.toNanos(relayIdleTimeoutMs)) {
+                        continue;
+                    }
+                    return;
+                }
+                if (read == -1) {
+                    return;
+                }
+                lastActivity.set(System.nanoTime());
                 out.write(buffer, 0, read);
                 out.flush();
+                lastActivity.set(System.nanoTime());
             }
         } catch (IOException e) {
             // Stream closed
